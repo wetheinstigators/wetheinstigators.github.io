@@ -35,7 +35,7 @@ jobs:
         env:
           VITE_SUPABASE_URL: ${{ vars.VITE_SUPABASE_URL || 'https://bsccxbqbafguuwkpcjdl.supabase.co' }}
           VITE_SUPABASE_ANON_KEY: ${{ vars.VITE_SUPABASE_ANON_KEY || 'sb_publishable_3PCBXLjDRUlWkstovgcXRQ_T_e8KMts' }}
-          VITE_MAP_TILE_URL: ${{ vars.VITE_MAP_TILE_URL || 'https://{s}.tile.openstreetmap.fr/hot/{z}/{x}/{y}.png' }}
+          VITE_MAP_TILE_URL: ${{ vars.VITE_MAP_TILE_URL || 'https://server.arcgisonline.com/ArcGIS/rest/services/World_Street_Map/MapServer/tile/{z}/{y}/{x}' }}
 
       - name: Verify iPhone 5 bundle budget
         run: npm run budget
