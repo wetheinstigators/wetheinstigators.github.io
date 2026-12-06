@@ -1,11 +1,15 @@
-import { useState } from 'preact/hooks';
+import { useEffect, useState } from 'preact/hooks';
 import { CHALLENGE_TEMPLATES } from '../lib/templates';
 import { NHS_FIVE_STEPS, type Challenge, type NhsStepId } from '../lib/types';
 
 interface Props {
-  defaultLat: number;
-  defaultLng: number;
+  pickedLat: number;
+  pickedLng: number;
+  hasCustomPin: boolean;
+  hidden?: boolean;
   cloneFrom?: Challenge | null;
+  onStartPickOnMap: () => void;
+  onUseGpsPin: () => void;
   onClose: () => void;
   onCreate: (data: {
     title: string;
@@ -23,7 +27,17 @@ interface Props {
   }) => Promise<void>;
 }
 
-export function DropBeaconModal({ defaultLat, defaultLng, cloneFrom, onClose, onCreate }: Props) {
+export function DropBeaconModal({
+  pickedLat,
+  pickedLng,
+  hasCustomPin,
+  hidden,
+  cloneFrom,
+  onStartPickOnMap,
+  onUseGpsPin,
+  onClose,
+  onCreate,
+}: Props) {
   const [templateKey, setTemplateKey] = useState(cloneFrom?.template_key || CHALLENGE_TEMPLATES[0].key);
   const [title, setTitle] = useState(cloneFrom ? cloneFrom.title + ' (Round 2)' : '');
   const [placeLabel, setPlaceLabel] = useState(cloneFrom?.place_label || '');
@@ -34,6 +48,13 @@ export function DropBeaconModal({ defaultLat, defaultLng, cloneFrom, onClose, on
   const [steps, setSteps] = useState<NhsStepId[]>(cloneFrom?.nhs_steps || [1, 2, 4]);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+
+  // Preserve form fields cleanly when returning from map pin pick
+  useEffect(function () {
+    if (cloneFrom && !title) {
+      setTitle(cloneFrom.title + ' (Round 2)');
+    }
+  }, [cloneFrom]);
 
   const selectedTemplate =
     CHALLENGE_TEMPLATES.find(function (t) {
@@ -68,8 +89,8 @@ export function DropBeaconModal({ defaultLat, defaultLng, cloneFrom, onClose, on
         goal: goal.trim(),
         template_key: selectedTemplate.key,
         place_label: placeLabel.trim(),
-        lat: defaultLat,
-        lng: defaultLng,
+        lat: pickedLat,
+        lng: pickedLng,
         nhs_steps: steps,
         starts_at: isUndated || !startsAt ? null : new Date(startsAt).toISOString(),
         duration_mins: durationMins,
@@ -86,7 +107,13 @@ export function DropBeaconModal({ defaultLat, defaultLng, cloneFrom, onClose, on
   }
 
   return (
-    <div class="modal-backdrop" role="dialog" aria-modal="true" aria-label="Drop a new challenge beacon">
+    <div
+      class="modal-backdrop"
+      style={hidden ? { display: 'none' } : undefined}
+      role="dialog"
+      aria-modal="true"
+      aria-label="Drop a new challenge beacon"
+    >
       <div class="modal-card">
         <div class="modal-head">
           <h2>Drop a Beacon</h2>
@@ -95,9 +122,26 @@ export function DropBeaconModal({ defaultLat, defaultLng, cloneFrom, onClose, on
           </button>
         </div>
 
-        <p class="small muted">
+        <p class="small muted no-margin">
           Pick a public spot (park, library, café, community hall). Leave the date blank to post an Open Beacon until a squad forms!
         </p>
+
+        <div class="pin-picker-box">
+          <div class="pin-coords">
+            <strong>{hasCustomPin ? 'Pin placed on map' : 'Pin at current map centre'}</strong>
+            <span class="small muted">
+              {pickedLat.toFixed(4)}, {pickedLng.toFixed(4)}
+            </span>
+          </div>
+          <div class="pin-btn-row">
+            <button type="button" class="btn-sm" onClick={onStartPickOnMap}>
+              Tap Spot on Map
+            </button>
+            <button type="button" class="btn-secondary btn-compact" onClick={onUseGpsPin}>
+              Use My GPS
+            </button>
+          </div>
+        </div>
 
         {error && <div class="notice error">{error}</div>}
 

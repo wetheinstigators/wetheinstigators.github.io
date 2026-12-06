@@ -1,4 +1,13 @@
-import type { AuthUser, Challenge, DateProposal, KanbanCard, KanbanLane } from './types';
+import type {
+  AuthUser,
+  CardKind,
+  Challenge,
+  DateProposal,
+  KanbanCard,
+  KanbanLane,
+  OfflineFieldPlan,
+  SquadMember,
+} from './types';
 
 export const SUPABASE_URL =
   import.meta.env.VITE_SUPABASE_URL || 'https://bsccxbqbafguuwkpcjdl.supabase.co';
@@ -8,6 +17,9 @@ export const MAP_TILE_URL =
   import.meta.env.VITE_MAP_TILE_URL || 'https://tile.openstreetmap.org/{z}/{x}/{y}.png';
 
 const SESSION_KEY = 'wti_auth_session_v1';
+const CHALLENGES_CACHE_KEY = 'wti_cached_challenges_v1';
+const FIELD_PLANS_CACHE_KEY = 'wti_offline_field_plans_v1';
+const LAST_FIELD_PLAN_KEY = 'wti_last_field_plan';
 
 function buildHeaders(accessToken?: string | null, extra?: Record<string, string>): Record<string, string> {
   const h: Record<string, string> = {
@@ -24,16 +36,36 @@ function buildHeaders(accessToken?: string | null, extra?: Record<string, string
   return h;
 }
 
+function parseJwtPayload(token: string): { sub?: string; email?: string; exp?: number; is_anonymous?: boolean } {
+  try {
+    const seg = token.split('.')[1];
+    const base64 = seg.replace(/-/g, '+').replace(/_/g, '/');
+    const json = atob(base64);
+    return JSON.parse(json);
+  } catch (_e) {
+    return {};
+  }
+}
+
+export function persistSession(user: AuthUser): void {
+  try {
+    localStorage.setItem(SESSION_KEY, JSON.stringify(user));
+  } catch (_e) {
+    // storage unavailable
+  }
+}
+
 export function loadSavedSession(): AuthUser | null {
   try {
-    // Parse Supabase magic-link redirect hash if present (#access_token=...)
     if (window.location.hash && window.location.hash.indexOf('access_token=') !== -1) {
       const hashStr = window.location.hash.slice(1);
       const parts = hashStr.split('&');
       let token = '';
+      let refreshToken = '';
       for (let i = 0; i < parts.length; i++) {
         const kv = parts[i].split('=');
         if (kv[0] === 'access_token' && kv[1]) token = decodeURIComponent(kv[1]);
+        if (kv[0] === 'refresh_token' && kv[1]) refreshToken = decodeURIComponent(kv[1]);
       }
       if (token) {
         const payload = parseJwtPayload(token);
@@ -42,9 +74,12 @@ export function loadSavedSession(): AuthUser | null {
           email: payload.email || null,
           displayName: (payload.email ? payload.email.split('@')[0] : 'Instigator').slice(0, 28),
           accessToken: token,
+          refreshToken: refreshToken || null,
+          expiresAt: payload.exp ? payload.exp * 1000 : null,
+          isAnonymous: Boolean(payload.is_anonymous),
           isLocalGuest: false,
         };
-        localStorage.setItem(SESSION_KEY, JSON.stringify(user));
+        persistSession(user);
         try {
           window.history.replaceState(null, '', window.location.pathname + window.location.search);
         } catch (_e) {
@@ -62,30 +97,18 @@ export function loadSavedSession(): AuthUser | null {
   }
 }
 
-function parseJwtPayload(token: string): { sub?: string; email?: string } {
-  try {
-    const seg = token.split('.')[1];
-    const base64 = seg.replace(/-/g, '+').replace(/_/g, '/');
-    const json = atob(base64);
-    return JSON.parse(json);
-  } catch (_e) {
-    return {};
-  }
-}
-
 export function saveLocalGuest(displayName: string): AuthUser {
   const user: AuthUser = {
     id: 'guest-' + Math.random().toString(36).slice(2, 10),
     email: null,
     displayName: displayName.trim().slice(0, 32) || 'Local Instigator',
     accessToken: null,
+    refreshToken: null,
+    expiresAt: null,
+    isAnonymous: false,
     isLocalGuest: true,
   };
-  try {
-    localStorage.setItem(SESSION_KEY, JSON.stringify(user));
-  } catch (_e) {
-    // storage unavailable
-  }
+  persistSession(user);
   return user;
 }
 
@@ -94,6 +117,108 @@ export function clearSession(): void {
     localStorage.removeItem(SESSION_KEY);
   } catch (_e) {
     // ignore
+  }
+}
+
+/**
+ * Frictionless 1-tap Supabase Anonymous Sign-In so players can immediately sync
+ * Beacons, Kanban cards, Date Votes, Ready-Up, Check-Ins & Raid Legacies live.
+ */
+export async function signInAnonymously(displayName: string): Promise<AuthUser> {
+  const cleanName = displayName.trim().slice(0, 32) || 'Neighbour';
+  const res = await fetch(SUPABASE_URL + '/auth/v1/signup', {
+    method: 'POST',
+    headers: buildHeaders(null),
+    body: JSON.stringify({
+      data: { display_name: cleanName },
+    }),
+  });
+  if (!res.ok) {
+    const txt = await res.text();
+    throw new Error(txt || 'Could not start live guest session.');
+  }
+  const data = (await res.json()) as {
+    access_token?: string;
+    refresh_token?: string;
+    expires_at?: number;
+    expires_in?: number;
+    user?: { id?: string; email?: string | null; is_anonymous?: boolean };
+  };
+  if (!data.access_token || !data.user || !data.user.id) {
+    throw new Error('Anonymous session unavailable.');
+  }
+
+  const expiresAt = data.expires_at
+    ? data.expires_at * 1000
+    : data.expires_in
+      ? Date.now() + data.expires_in * 1000
+      : null;
+
+  const user: AuthUser = {
+    id: data.user.id,
+    email: data.user.email || null,
+    displayName: cleanName,
+    accessToken: data.access_token,
+    refreshToken: data.refresh_token || null,
+    expiresAt: expiresAt,
+    isAnonymous: true,
+    isLocalGuest: false,
+  };
+  persistSession(user);
+
+  // Best-effort profile record
+  try {
+    await fetch(SUPABASE_URL + '/rest/v1/profiles', {
+      method: 'POST',
+      headers: buildHeaders(user.accessToken, { Prefer: 'resolution=merge-duplicates' }),
+      body: JSON.stringify({
+        id: user.id,
+        display_name: cleanName,
+      }),
+    });
+  } catch (_e) {
+    // non-fatal
+  }
+
+  return user;
+}
+
+export async function refreshSessionIfNeeded(user: AuthUser): Promise<AuthUser> {
+  if (user.isLocalGuest || !user.accessToken) return user;
+  const now = Date.now();
+  const payload = user.expiresAt ? null : parseJwtPayload(user.accessToken);
+  const expMs = user.expiresAt || (payload && payload.exp ? payload.exp * 1000 : null);
+  if (!expMs || expMs - now > 90000) return user;
+  if (!user.refreshToken) return user;
+
+  try {
+    const res = await fetch(SUPABASE_URL + '/auth/v1/token?grant_type=refresh_token', {
+      method: 'POST',
+      headers: buildHeaders(null),
+      body: JSON.stringify({ refresh_token: user.refreshToken }),
+    });
+    if (!res.ok) return user;
+    const data = (await res.json()) as {
+      access_token?: string;
+      refresh_token?: string;
+      expires_at?: number;
+      expires_in?: number;
+    };
+    if (!data.access_token) return user;
+    const refreshed: AuthUser = {
+      ...user,
+      accessToken: data.access_token,
+      refreshToken: data.refresh_token || user.refreshToken,
+      expiresAt: data.expires_at
+        ? data.expires_at * 1000
+        : data.expires_in
+          ? Date.now() + data.expires_in * 1000
+          : null,
+    };
+    persistSession(refreshed);
+    return refreshed;
+  } catch (_e) {
+    return user;
   }
 }
 
@@ -114,42 +239,124 @@ export async function sendMagicLink(email: string): Promise<{ ok: boolean; error
   return { ok: true };
 }
 
-export async function fetchChallenges(): Promise<Challenge[]> {
-  const url =
-    SUPABASE_URL +
-    '/rest/v1/challenges?select=id,creator_id,creator_name,title,goal,template_key,place_label,lat,lng,nhs_steps,status,starts_at,duration_mins,backup_plan,handshake_code,accessibility_tags,legacy_summary,legacy_photo_url,completed_at,created_at&order=created_at.desc&limit=100';
-  const res = await fetch(url, { headers: buildHeaders(null) });
-  if (!res.ok) throw new Error('Failed to load challenges (' + res.status + ')');
-  return (await res.json()) as Challenge[];
+/* ---- Offline Cache Helpers (FR-09 / Issue #6) ---- */
+
+export function saveOfflineChallenges(list: Challenge[]): void {
+  try {
+    localStorage.setItem(CHALLENGES_CACHE_KEY, JSON.stringify(list.slice(0, 60)));
+  } catch (_e) {
+    // quota full
+  }
+}
+
+export function loadOfflineChallenges(): Challenge[] {
+  try {
+    const raw = localStorage.getItem(CHALLENGES_CACHE_KEY);
+    if (!raw) return [];
+    return JSON.parse(raw) as Challenge[];
+  } catch (_e) {
+    return [];
+  }
+}
+
+export function saveOfflineFieldPlan(plan: OfflineFieldPlan): void {
+  try {
+    localStorage.setItem(LAST_FIELD_PLAN_KEY, JSON.stringify(plan));
+    const mapRaw = localStorage.getItem(FIELD_PLANS_CACHE_KEY);
+    const map: Record<string, OfflineFieldPlan> = mapRaw ? JSON.parse(mapRaw) : {};
+    map[plan.challenge.id] = plan;
+    const keys = Object.keys(map);
+    if (keys.length > 10) {
+      delete map[keys[0]];
+    }
+    localStorage.setItem(FIELD_PLANS_CACHE_KEY, JSON.stringify(map));
+  } catch (_e) {
+    // ignore quota errors
+  }
+}
+
+export function loadOfflineFieldPlan(challengeId: string): OfflineFieldPlan | null {
+  try {
+    const mapRaw = localStorage.getItem(FIELD_PLANS_CACHE_KEY);
+    if (mapRaw) {
+      const map = JSON.parse(mapRaw) as Record<string, OfflineFieldPlan>;
+      if (map[challengeId]) return map[challengeId];
+    }
+    const last = loadLatestOfflineFieldPlan();
+    if (last && last.challenge && last.challenge.id === challengeId) return last;
+    return null;
+  } catch (_e) {
+    return null;
+  }
+}
+
+export function loadLatestOfflineFieldPlan(): OfflineFieldPlan | null {
+  try {
+    const raw = localStorage.getItem(LAST_FIELD_PLAN_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<OfflineFieldPlan>;
+    if (!parsed || !parsed.challenge) return null;
+    return {
+      challenge: parsed.challenge,
+      cards: parsed.cards || [],
+      squadMembers: parsed.squadMembers || [],
+      proposals: parsed.proposals || [],
+      cachedAt: parsed.cachedAt || new Date().toISOString(),
+    };
+  } catch (_e) {
+    return null;
+  }
+}
+
+/* ---- Hyper-Local PostGIS Query & War-Room APIs ---- */
+
+export async function fetchNearbyChallenges(
+  lat: number,
+  lng: number,
+  radiusMeters: number
+): Promise<Challenge[]> {
+  const res = await fetch(SUPABASE_URL + '/rest/v1/rpc/nearby_challenges', {
+    method: 'POST',
+    headers: buildHeaders(null),
+    body: JSON.stringify({
+      p_lat: lat,
+      p_lng: lng,
+      p_radius_m: radiusMeters,
+    }),
+  });
+  if (!res.ok) throw new Error('Failed to load nearby beacons (' + res.status + ')');
+  const list = (await res.json()) as Challenge[];
+  saveOfflineChallenges(list);
+  return list;
 }
 
 export async function fetchWarRoomDetails(challengeId: string): Promise<{
   cards: KanbanCard[];
   proposals: DateProposal[];
+  squadMembers: SquadMember[];
 }> {
+  const enc = encodeURIComponent(challengeId);
   const cardsUrl =
-    SUPABASE_URL +
-    '/rest/v1/kanban_cards?challenge_id=eq.' +
-    encodeURIComponent(challengeId) +
-    '&order=sort_order.asc,created_at.asc';
+    SUPABASE_URL + '/rest/v1/kanban_cards?challenge_id=eq.' + enc + '&order=sort_order.asc,created_at.asc';
   const propsUrl =
-    SUPABASE_URL +
-    '/rest/v1/date_proposals?challenge_id=eq.' +
-    encodeURIComponent(challengeId) +
-    '&order=proposed_start.asc';
+    SUPABASE_URL + '/rest/v1/date_proposals?challenge_id=eq.' + enc + '&order=proposed_start.asc';
+  const squadUrl =
+    SUPABASE_URL + '/rest/v1/squad_members?challenge_id=eq.' + enc + '&order=joined_at.asc';
 
-  const [cardsRes, propsRes] = await Promise.all([
+  const [cardsRes, propsRes, squadRes] = await Promise.all([
     fetch(cardsUrl, { headers: buildHeaders(null) }),
     fetch(propsUrl, { headers: buildHeaders(null) }),
+    fetch(squadUrl, { headers: buildHeaders(null) }),
   ]);
 
-  if (!cardsRes.ok || !propsRes.ok) {
+  if (!cardsRes.ok || !propsRes.ok || !squadRes.ok) {
     throw new Error('Failed to load War-Room details');
   }
 
   return {
     cards: (await cardsRes.json()) as KanbanCard[],
     proposals: (await propsRes.json()) as DateProposal[],
+    squadMembers: (await squadRes.json()) as SquadMember[],
   };
 }
 
@@ -170,31 +377,31 @@ export async function createChallengeRemote(
   },
   starterCards: Array<{ kind: string; title: string; is_required: boolean }>
 ): Promise<Challenge> {
+  const activeUser = await refreshSessionIfNeeded(user);
   const body = {
     ...payload,
-    creator_id: user.id,
-    creator_name: user.displayName,
+    creator_id: activeUser.id,
+    creator_name: activeUser.displayName,
     status: payload.starts_at ? 'scheduled' : 'open_undated',
   };
 
   const res = await fetch(SUPABASE_URL + '/rest/v1/challenges', {
     method: 'POST',
-    headers: buildHeaders(user.accessToken, { Prefer: 'return=representation' }),
+    headers: buildHeaders(activeUser.accessToken, { Prefer: 'return=representation' }),
     body: JSON.stringify(body),
   });
-  if (!res.ok) throw new Error('Sign in with email magic link to publish live beacons.');
+  if (!res.ok) throw new Error('Could not publish beacon. Check your connection or sign in again.');
 
   const createdArr = (await res.json()) as Challenge[];
   const created = createdArr[0];
 
-  // Auto-join creator to squad & insert starter Kanban cards
   await fetch(SUPABASE_URL + '/rest/v1/squad_members', {
     method: 'POST',
-    headers: buildHeaders(user.accessToken),
+    headers: buildHeaders(activeUser.accessToken, { Prefer: 'resolution=merge-duplicates' }),
     body: JSON.stringify({
       challenge_id: created.id,
-      user_id: user.id,
-      display_name: user.displayName,
+      user_id: activeUser.id,
+      display_name: activeUser.displayName,
     }),
   });
 
@@ -222,32 +429,112 @@ export async function createChallengeRemote(
 
   await fetch(SUPABASE_URL + '/rest/v1/kanban_cards', {
     method: 'POST',
-    headers: buildHeaders(user.accessToken),
+    headers: buildHeaders(activeUser.accessToken),
     body: JSON.stringify(cardsToInsert),
   });
 
   return created;
 }
 
+export async function addKanbanCardRemote(
+  user: AuthUser,
+  challengeId: string,
+  kind: CardKind,
+  title: string,
+  isRequired: boolean,
+  sortOrder: number
+): Promise<KanbanCard> {
+  const activeUser = await refreshSessionIfNeeded(user);
+  const res = await fetch(SUPABASE_URL + '/rest/v1/kanban_cards', {
+    method: 'POST',
+    headers: buildHeaders(activeUser.accessToken, { Prefer: 'return=representation' }),
+    body: JSON.stringify({
+      challenge_id: challengeId,
+      kind: kind,
+      title: title.trim().slice(0, 60),
+      lane: 'needed',
+      is_required: isRequired,
+      sort_order: sortOrder,
+    }),
+  });
+  if (!res.ok) throw new Error('Could not add card to War-Room.');
+  const arr = (await res.json()) as KanbanCard[];
+  return arr[0];
+}
+
+export async function deleteKanbanCardRemote(user: AuthUser, cardId: string): Promise<void> {
+  const activeUser = await refreshSessionIfNeeded(user);
+  const res = await fetch(
+    SUPABASE_URL + '/rest/v1/kanban_cards?id=eq.' + encodeURIComponent(cardId),
+    {
+      method: 'DELETE',
+      headers: buildHeaders(activeUser.accessToken),
+    }
+  );
+  if (!res.ok) throw new Error('Only the Beacon host can remove cards.');
+}
+
 export async function updateKanbanCardRemote(
   user: AuthUser,
   cardId: string,
+  challengeId: string,
   nextLane: KanbanLane
 ): Promise<void> {
+  const activeUser = await refreshSessionIfNeeded(user);
   const patch =
     nextLane === 'needed'
       ? { lane: 'needed', claimed_by: null, claimed_by_name: null }
-      : { lane: nextLane, claimed_by: user.id, claimed_by_name: user.displayName };
+      : { lane: nextLane, claimed_by: activeUser.id, claimed_by_name: activeUser.displayName };
 
   const res = await fetch(
     SUPABASE_URL + '/rest/v1/kanban_cards?id=eq.' + encodeURIComponent(cardId),
     {
       method: 'PATCH',
-      headers: buildHeaders(user.accessToken),
+      headers: buildHeaders(activeUser.accessToken),
       body: JSON.stringify(patch),
     }
   );
-  if (!res.ok) throw new Error('Could not update card (sign in via email to sync live).');
+  if (!res.ok) throw new Error('Could not update card.');
+
+  // Automatically add claiming player to the Squad Roster
+  if (nextLane !== 'needed') {
+    await fetch(SUPABASE_URL + '/rest/v1/squad_members', {
+      method: 'POST',
+      headers: buildHeaders(activeUser.accessToken, { Prefer: 'resolution=ignore-duplicates' }),
+      body: JSON.stringify({
+        challenge_id: challengeId,
+        user_id: activeUser.id,
+        display_name: activeUser.displayName,
+      }),
+    });
+  }
+}
+
+export async function upsertSquadMemberRemote(
+  user: AuthUser,
+  challengeId: string,
+  patch: Partial<Pick<SquadMember, 'is_ready_up' | 'checked_in_at' | 'verified_complete_at'>>
+): Promise<SquadMember> {
+  const activeUser = await refreshSessionIfNeeded(user);
+  const body: Record<string, unknown> = {
+    challenge_id: challengeId,
+    user_id: activeUser.id,
+    display_name: activeUser.displayName,
+  };
+  if (typeof patch.is_ready_up === 'boolean') body.is_ready_up = patch.is_ready_up;
+  if (patch.checked_in_at !== undefined) body.checked_in_at = patch.checked_in_at;
+  if (patch.verified_complete_at !== undefined) body.verified_complete_at = patch.verified_complete_at;
+
+  const res = await fetch(SUPABASE_URL + '/rest/v1/squad_members?on_conflict=challenge_id,user_id', {
+    method: 'POST',
+    headers: buildHeaders(activeUser.accessToken, {
+      Prefer: 'resolution=merge-duplicates,return=representation',
+    }),
+    body: JSON.stringify(body),
+  });
+  if (!res.ok) throw new Error('Could not update squad status.');
+  const arr = (await res.json()) as SquadMember[];
+  return arr[0];
 }
 
 export async function proposeDateRemote(
@@ -256,34 +543,61 @@ export async function proposeDateRemote(
   proposedStartIso: string,
   durationMins: number
 ): Promise<void> {
+  const activeUser = await refreshSessionIfNeeded(user);
   const res = await fetch(SUPABASE_URL + '/rest/v1/date_proposals', {
     method: 'POST',
-    headers: buildHeaders(user.accessToken),
+    headers: buildHeaders(activeUser.accessToken),
     body: JSON.stringify({
       challenge_id: challengeId,
-      proposed_by: user.id,
-      proposed_by_name: user.displayName,
+      proposed_by: activeUser.id,
+      proposed_by_name: activeUser.displayName,
       proposed_start: proposedStartIso,
       duration_mins: durationMins,
-      voter_ids: [user.id],
+      voter_ids: [activeUser.id],
     }),
   });
   if (!res.ok) throw new Error('Could not propose date.');
 }
 
+export async function toggleDateVoteRemote(
+  user: AuthUser,
+  proposal: DateProposal
+): Promise<string[]> {
+  const activeUser = await refreshSessionIfNeeded(user);
+  const current = Array.isArray(proposal.voter_ids) ? proposal.voter_ids : [];
+  const hasVoted = current.indexOf(activeUser.id) !== -1;
+  const nextVoters = hasVoted
+    ? current.filter(function (id) {
+        return id !== activeUser.id;
+      })
+    : current.concat([activeUser.id]);
+
+  const res = await fetch(
+    SUPABASE_URL + '/rest/v1/date_proposals?id=eq.' + encodeURIComponent(proposal.id),
+    {
+      method: 'PATCH',
+      headers: buildHeaders(activeUser.accessToken),
+      body: JSON.stringify({ voter_ids: nextVoters }),
+    }
+  );
+  if (!res.ok) throw new Error('Could not record vote.');
+  return nextVoters;
+}
+
 export async function lockChallengeDateRemote(
   user: AuthUser,
   challengeId: string,
-  startsAtIso: string
+  startsAtIso: string,
+  dateCardId?: string
 ): Promise<void> {
-  // Ensure user is in squad_members first so RLS allows squad update
+  const activeUser = await refreshSessionIfNeeded(user);
   await fetch(SUPABASE_URL + '/rest/v1/squad_members', {
     method: 'POST',
-    headers: buildHeaders(user.accessToken, { Prefer: 'resolution=ignore-duplicates' }),
+    headers: buildHeaders(activeUser.accessToken, { Prefer: 'resolution=ignore-duplicates' }),
     body: JSON.stringify({
       challenge_id: challengeId,
-      user_id: user.id,
-      display_name: user.displayName,
+      user_id: activeUser.id,
+      display_name: activeUser.displayName,
     }),
   });
 
@@ -291,11 +605,26 @@ export async function lockChallengeDateRemote(
     SUPABASE_URL + '/rest/v1/challenges?id=eq.' + encodeURIComponent(challengeId),
     {
       method: 'PATCH',
-      headers: buildHeaders(user.accessToken),
+      headers: buildHeaders(activeUser.accessToken),
       body: JSON.stringify({ starts_at: startsAtIso, status: 'scheduled' }),
     }
   );
   if (!res.ok) throw new Error('Could not lock raid date.');
+
+  if (dateCardId) {
+    await fetch(
+      SUPABASE_URL + '/rest/v1/kanban_cards?id=eq.' + encodeURIComponent(dateCardId),
+      {
+        method: 'PATCH',
+        headers: buildHeaders(activeUser.accessToken),
+        body: JSON.stringify({
+          lane: 'ready',
+          claimed_by: activeUser.id,
+          claimed_by_name: activeUser.displayName,
+        }),
+      }
+    );
+  }
 }
 
 export async function completeRaidLegacyRemote(
@@ -304,27 +633,24 @@ export async function completeRaidLegacyRemote(
   legacySummary: string,
   legacyPhotoUrl: string | null
 ): Promise<void> {
-  await fetch(SUPABASE_URL + '/rest/v1/squad_members', {
-    method: 'POST',
-    headers: buildHeaders(user.accessToken, { Prefer: 'resolution=ignore-duplicates' }),
-    body: JSON.stringify({
-      challenge_id: challengeId,
-      user_id: user.id,
-      display_name: user.displayName,
-      verified_complete_at: new Date().toISOString(),
-    }),
+  const activeUser = await refreshSessionIfNeeded(user);
+  const nowIso = new Date().toISOString();
+
+  await upsertSquadMemberRemote(activeUser, challengeId, {
+    checked_in_at: nowIso,
+    verified_complete_at: nowIso,
   });
 
   const res = await fetch(
     SUPABASE_URL + '/rest/v1/challenges?id=eq.' + encodeURIComponent(challengeId),
     {
       method: 'PATCH',
-      headers: buildHeaders(user.accessToken),
+      headers: buildHeaders(activeUser.accessToken),
       body: JSON.stringify({
         status: 'completed_legacy',
         legacy_summary: legacySummary.slice(0, 280),
         legacy_photo_url: legacyPhotoUrl,
-        completed_at: new Date().toISOString(),
+        completed_at: nowIso,
       }),
     }
   );
@@ -332,14 +658,32 @@ export async function completeRaidLegacyRemote(
 }
 
 /**
- * Compresses a user-selected image file to <= 800px wide (~35-60 KB JPEG)
- * on an offscreen HTML5 Canvas 2D before uploading to Supabase Storage (100 KB cap).
+ * Compresses a user-selected image file to <= 95 KB JPEG on HTML5 Canvas 2D
+ * before uploading to Supabase Storage (100 KB bucket cap).
  */
-export function compressAndUploadLegacyPhoto(
+export async function compressAndUploadLegacyPhoto(
   user: AuthUser,
   challengeId: string,
   file: File
 ): Promise<string> {
+  const activeUser = await refreshSessionIfNeeded(user);
+  const blob = await compressImageToCap(file, 92000);
+  const path = challengeId + '/' + Date.now() + '.jpg';
+  const upRes = await fetch(SUPABASE_URL + '/storage/v1/object/raid-legacies/' + path, {
+    method: 'POST',
+    headers: {
+      apikey: SUPABASE_ANON_KEY,
+      Authorization: 'Bearer ' + (activeUser.accessToken || SUPABASE_ANON_KEY),
+      'Content-Type': 'image/jpeg',
+      'x-upsert': 'true',
+    },
+    body: blob,
+  });
+  if (!upRes.ok) throw new Error('Photo upload failed — check connection or sign in.');
+  return SUPABASE_URL + '/storage/v1/object/public/raid-legacies/' + path;
+}
+
+function compressImageToCap(file: File, maxBytes: number): Promise<Blob> {
   return new Promise(function (resolve, reject) {
     const reader = new FileReader();
     reader.onerror = function () {
@@ -351,45 +695,36 @@ export function compressAndUploadLegacyPhoto(
         reject(new Error('Unsupported image format.'));
       };
       img.onload = function () {
-        const maxW = 720;
-        const scale = img.width > maxW ? maxW / img.width : 1;
-        const w = Math.round(img.width * scale);
-        const h = Math.round(img.height * scale);
-        const canvas = document.createElement('canvas');
-        canvas.width = w;
-        canvas.height = h;
-        const ctx = canvas.getContext('2d');
-        if (!ctx) {
-          reject(new Error('Canvas unavailable.'));
-          return;
+        function attempt(maxW: number, quality: number) {
+          const scale = img.width > maxW ? maxW / img.width : 1;
+          const w = Math.max(1, Math.round(img.width * scale));
+          const h = Math.max(1, Math.round(img.height * scale));
+          const canvas = document.createElement('canvas');
+          canvas.width = w;
+          canvas.height = h;
+          const ctx = canvas.getContext('2d');
+          if (!ctx) {
+            reject(new Error('Canvas unavailable.'));
+            return;
+          }
+          ctx.drawImage(img, 0, 0, w, h);
+          canvas.toBlob(
+            function (blob) {
+              if (!blob) {
+                reject(new Error('Compression failed.'));
+                return;
+              }
+              if (blob.size > maxBytes && quality > 0.35) {
+                attempt(Math.round(maxW * 0.8), Number((quality - 0.14).toFixed(2)));
+                return;
+              }
+              resolve(blob);
+            },
+            'image/jpeg',
+            quality
+          );
         }
-        ctx.drawImage(img, 0, 0, w, h);
-        canvas.toBlob(
-          function (blob) {
-            if (!blob) {
-              reject(new Error('Compression failed.'));
-              return;
-            }
-            const path = challengeId + '/' + Date.now() + '.jpg';
-            fetch(SUPABASE_URL + '/storage/v1/object/raid-legacies/' + path, {
-              method: 'POST',
-              headers: {
-                apikey: SUPABASE_ANON_KEY,
-                Authorization: 'Bearer ' + (user.accessToken || SUPABASE_ANON_KEY),
-                'Content-Type': 'image/jpeg',
-                'x-upsert': 'true',
-              },
-              body: blob,
-            })
-              .then(function (upRes) {
-                if (!upRes.ok) throw new Error('Photo upload requires email sign-in.');
-                resolve(SUPABASE_URL + '/storage/v1/object/public/raid-legacies/' + path);
-              })
-              .catch(reject);
-          },
-          'image/jpeg',
-          0.68
-        );
+        attempt(720, 0.68);
       };
       img.src = String(reader.result);
     };
