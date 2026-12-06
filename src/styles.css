@@ -515,6 +515,20 @@ textarea {
   text-align: left;
 }
 
+.short-note-link {
+  color: var(--emerald-lip);
+  font-weight: 800;
+  text-decoration: underline;
+  text-decoration-thickness: 2px;
+  text-underline-offset: 2px;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+
+.short-note-link:active {
+  color: var(--ink);
+}
+
 /* Stepped Emerald Readiness Bar */
 .readiness-block {
   margin: 10px 0 8px;

@@ -79,6 +79,42 @@ function getCountdownLabel(challenge: Challenge, nowMs: number): string {
   return 'T+' + hours + ':' + (mins < 10 ? '0' : '') + mins;
 }
 
+function renderShortNote(note: string) {
+  const parts = note.split(/(https?:\/\/[^\s<>"']+)/gi);
+  return parts.map(function (part, index) {
+    if (!/^https?:\/\//i.test(part)) return part;
+
+    let url = part;
+    let trailing = '';
+    while (/[.,!?;:]$/.test(url)) {
+      trailing = url.slice(-1) + trailing;
+      url = url.slice(0, -1);
+    }
+    while (url.charAt(url.length - 1) === ')' && (url.match(/\(/g) || []).length < (url.match(/\)/g) || []).length) {
+      trailing = ')' + trailing;
+      url = url.slice(0, -1);
+    }
+
+    let valid = false;
+    try {
+      const parsed = new URL(url);
+      valid = (parsed.protocol === 'http:' || parsed.protocol === 'https:') && Boolean(parsed.hostname);
+    } catch (_e) {
+      valid = false;
+    }
+    if (!valid) return part;
+
+    return (
+      <span key={index}>
+        <a class="short-note-link" href={url} target="_blank" rel="noopener noreferrer">
+          {url}
+        </a>
+        {trailing}
+      </span>
+    );
+  });
+}
+
 function avatarTone(name: string): string {
   let hash = 0;
   for (let i = 0; i < name.length; i++) {
@@ -473,7 +509,7 @@ export function WarRoomDrawer({
           <p class="sheet-meta">
             {challenge.place_label} · {formatShortDate(challenge.starts_at)}
           </p>
-          {shortNote && <p class="challenge-short-note">{shortNote}</p>}
+          {shortNote && <p class="challenge-short-note">{renderShortNote(shortNote)}</p>}
         </header>
 
         {/* Stepped Emerald Readiness Track */}
