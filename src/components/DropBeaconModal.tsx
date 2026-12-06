@@ -1,6 +1,8 @@
 import { useEffect, useState } from 'preact/hooks';
 import { CHALLENGE_TEMPLATES, type StarterCardSpec } from '../lib/templates';
+import { searchAddresses, type AddressHit } from '../lib/geocoder';
 import type { Challenge, NhsStepId } from '../lib/types';
+import { QuarterHourPicker, defaultUpcomingSlotIso } from './QuarterHourPicker';
 
 interface Props {
   pickedLat: number;
@@ -10,6 +12,7 @@ interface Props {
   cloneFrom?: Challenge | null;
   onStartPickOnMap: () => void;
   onUseGpsPin: () => void;
+  onSelectAddressCoords: (lat: number, lng: number) => void;
   onClose: () => void;
   onCreate: (data: {
     title: string;
@@ -35,6 +38,7 @@ export function DropBeaconModal({
   cloneFrom,
   onStartPickOnMap,
   onUseGpsPin,
+  onSelectAddressCoords,
   onClose,
   onCreate,
 }: Props) {
@@ -43,8 +47,16 @@ export function DropBeaconModal({
   const [placeLabel, setPlaceLabel] = useState(cloneFrom?.place_label || '');
   const [goal, setGoal] = useState(cloneFrom?.goal || '');
   const [isUndated, setIsUndated] = useState(true);
-  const [startsAt, setStartsAt] = useState('');
+  const [startsAt, setStartsAt] = useState(function () {
+    return defaultUpcomingSlotIso();
+  });
   const [durationMins, setDurationMins] = useState(cloneFrom?.duration_mins || 90);
+
+  const [addressQuery, setAddressQuery] = useState('');
+  const [searchingAddr, setSearchingAddr] = useState(false);
+  const [addrHits, setAddrHits] = useState<AddressHit[]>([]);
+  const [addrStatus, setAddrStatus] = useState<string | null>(null);
+
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -62,24 +74,55 @@ export function DropBeaconModal({
       return t.key === templateKey;
     }) || CHALLENGE_TEMPLATES[0];
 
+  async function handleAddressSearch() {
+    const q = addressQuery.trim();
+    if (q.length < 2) return;
+    setSearchingAddr(true);
+    setAddrStatus(null);
+    try {
+      const hits = await searchAddresses(q, pickedLat, pickedLng);
+      setAddrHits(hits);
+      if (hits.length === 0) {
+        setAddrStatus('No matching address found — try a nearby park, road, or postcode.');
+      }
+    } finally {
+      setSearchingAddr(false);
+    }
+  }
+
+  function handlePickAddressHit(hit: AddressHit) {
+    onSelectAddressCoords(hit.lat, hit.lng);
+    setAddressQuery(hit.label);
+    setAddrHits([]);
+    setAddrStatus('Pinned: ' + hit.label);
+    if (!placeLabel.trim()) {
+      setPlaceLabel(hit.label.slice(0, 100));
+    }
+  }
+
   async function handleSubmit(e: Event) {
     e.preventDefault();
-    if (title.trim().length < 3 || placeLabel.trim().length < 2) {
-      setError('Add a title and public meeting spot.');
+    const cleanTitle = title.trim();
+    const cleanPlace = placeLabel.trim();
+    if (cleanTitle.length < 3 || cleanPlace.length < 2) {
+      setError('Add a title (3+ chars) and public meeting spot.');
       return;
     }
+    const rawGoal = goal.trim();
+    const safeGoal = rawGoal.length >= 3 ? rawGoal : cleanTitle;
+
     setBusy(true);
     setError(null);
     try {
       await onCreate({
-        title: title.trim(),
-        goal: goal.trim() || title.trim(),
+        title: cleanTitle,
+        goal: safeGoal,
         template_key: selectedTemplate.key,
-        place_label: placeLabel.trim(),
+        place_label: cleanPlace,
         lat: pickedLat,
         lng: pickedLng,
         nhs_steps: cloneFrom?.nhs_steps || selectedTemplate.defaultSteps,
-        starts_at: isUndated || !startsAt ? null : new Date(startsAt).toISOString(),
+        starts_at: isUndated || !startsAt ? null : startsAt,
         duration_mins: durationMins,
         backup_plan: selectedTemplate.defaultBackup,
         accessibility_tags: [],
@@ -109,13 +152,59 @@ export function DropBeaconModal({
           </button>
         </div>
 
+        {/* Location Picker: Address search box above Pick on Map & Use My GPS */}
         <div class="pin-picker-box">
-          <div class="pin-coords">
-            <strong>{hasCustomPin ? 'Custom spot selected' : 'Pin at map centre'}</strong>
-            <span class="small muted">
-              {pickedLat.toFixed(4)}, {pickedLng.toFixed(4)}
-            </span>
+          <div class="field-label">
+            Address or Place
+            <div class="addr-search-row">
+              <input
+                type="search"
+                class="paper-input"
+                placeholder="Search address, park or postcode..."
+                value={addressQuery}
+                onInput={function (e) {
+                  setAddressQuery((e.target as HTMLInputElement).value);
+                }}
+                onKeyDown={function (e) {
+                  if (e.key === 'Enter') {
+                    e.preventDefault();
+                    handleAddressSearch();
+                  }
+                }}
+              />
+              <button
+                type="button"
+                class="btn-pill-action"
+                disabled={searchingAddr || addressQuery.trim().length < 2}
+                onClick={handleAddressSearch}
+              >
+                {searchingAddr ? '...' : 'Find'}
+              </button>
+            </div>
           </div>
+
+          {addrHits.length > 0 && (
+            <ul class="addr-results" role="listbox" aria-label="Address suggestions">
+              {addrHits.map(function (hit, idx) {
+                return (
+                  <li key={idx}>
+                    <button
+                      type="button"
+                      class="addr-hit-btn"
+                      onClick={function () {
+                        handlePickAddressHit(hit);
+                      }}
+                    >
+                      {hit.label}
+                    </button>
+                  </li>
+                );
+              })}
+            </ul>
+          )}
+
+          {addrStatus && <div class="addr-status">{addrStatus}</div>}
+
           <div class="pin-btn-row">
             <button type="button" class="btn-pill-action" onClick={onStartPickOnMap}>
               Pick on Map
@@ -123,6 +212,13 @@ export function DropBeaconModal({
             <button type="button" class="btn-pill-subtle" onClick={onUseGpsPin}>
               Use My GPS
             </button>
+          </div>
+
+          <div class="pin-coords">
+            <span class="small muted">{hasCustomPin ? 'Pin set' : 'Map centre'}</span>
+            <span class="small muted">
+              {pickedLat.toFixed(4)}, {pickedLng.toFixed(4)}
+            </span>
           </div>
         </div>
 
@@ -202,24 +298,25 @@ export function DropBeaconModal({
               type="checkbox"
               checked={isUndated}
               onChange={function (e) {
-                setIsUndated((e.target as HTMLInputElement).checked);
+                const nextUndated = (e.target as HTMLInputElement).checked;
+                setIsUndated(nextUndated);
+                if (!nextUndated && !startsAt) {
+                  setStartsAt(defaultUpcomingSlotIso());
+                }
               }}
             />
             <span>Leave undated (squad picks time)</span>
           </label>
 
           {!isUndated && (
-            <label class="field-label">
-              Date & Time
-              <input
-                type="datetime-local"
-                class="paper-input"
+            <div class="field-label">
+              Date & Time (15-min steps)
+              <QuarterHourPicker
                 value={startsAt}
-                onInput={function (e) {
-                  setStartsAt((e.target as HTMLInputElement).value);
-                }}
+                onChange={setStartsAt}
+                ariaLabel="Challenge date and time"
               />
-            </label>
+            </div>
           )}
 
           <button type="submit" class="btn-tactile full-width" disabled={busy}>

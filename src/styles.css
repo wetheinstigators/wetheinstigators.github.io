@@ -336,6 +336,91 @@ textarea {
   font-size: 12px;
 }
 
+.addr-search-row {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+}
+
+.addr-search-row .paper-input {
+  flex: 1 1 auto;
+  min-width: 0;
+  font-size: 13px;
+}
+
+.addr-results {
+  list-style: none;
+  margin: 0;
+  padding: 4px;
+  background: #FFFFFF;
+  border: 1px solid var(--paper-line);
+  border-radius: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.addr-hit-btn {
+  width: 100%;
+  text-align: left;
+  background: transparent;
+  border: none;
+  border-radius: 8px;
+  padding: 7px 8px;
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--ink);
+  cursor: pointer;
+}
+
+.addr-hit-btn:hover,
+.addr-hit-btn:active {
+  background: var(--emerald-tint);
+  color: var(--emerald-lip);
+}
+
+.addr-status {
+  font-size: 11px;
+  font-weight: 700;
+  color: var(--emerald-lip);
+}
+
+/* Weekday + 15-Minute QuarterHourPicker */
+.qh-picker {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+  width: 100%;
+}
+
+.qh-day {
+  flex: 1 1 auto;
+  min-width: 0;
+  font-size: 13px;
+  padding: 8px 6px;
+}
+
+.qh-hour {
+  flex: 0 0 64px;
+  width: 64px;
+  font-size: 13px;
+  padding: 8px 6px;
+}
+
+.qh-min {
+  flex: 0 0 68px;
+  width: 68px;
+  font-size: 13px;
+  padding: 8px 6px;
+}
+
+.suggest-date-form {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: 8px;
+}
+
 /* ---- Option 3 Warm Paper Expedition Bottom Sheet ---- */
 
 .drawer {

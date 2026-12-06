@@ -419,8 +419,24 @@ export async function createChallengeRemote(
   starterCards: StarterCardSpec[]
 ): Promise<Challenge> {
   const activeUser = await refreshSessionIfNeeded(user);
+  const cleanTitle = payload.title.trim().slice(0, 80);
+  const cleanGoal =
+    payload.goal && payload.goal.trim().length >= 3
+      ? payload.goal.trim().slice(0, 280)
+      : cleanTitle;
+  const cleanPlace = payload.place_label.trim().slice(0, 100);
   const body = {
-    ...payload,
+    title: cleanTitle,
+    goal: cleanGoal,
+    template_key: payload.template_key || 'green_sweep',
+    place_label: cleanPlace,
+    lat: payload.lat,
+    lng: payload.lng,
+    nhs_steps: payload.nhs_steps && payload.nhs_steps.length > 0 ? payload.nhs_steps : [1],
+    starts_at: payload.starts_at,
+    duration_mins: payload.duration_mins || 90,
+    backup_plan: payload.backup_plan || '',
+    accessibility_tags: Array.isArray(payload.accessibility_tags) ? payload.accessibility_tags : [],
     creator_id: activeUser.id,
     creator_name: activeUser.displayName,
     status: payload.starts_at ? 'scheduled' : 'open_undated',
@@ -431,7 +447,19 @@ export async function createChallengeRemote(
     headers: buildHeaders(activeUser.accessToken, { Prefer: 'return=representation' }),
     body: JSON.stringify(body),
   });
-  if (!res.ok) throw new Error('Could not publish challenge. Check your connection or sign in again.');
+  if (!res.ok) {
+    let detail = '';
+    try {
+      const errJson = (await res.json()) as { message?: string; details?: string };
+      detail = errJson.message || errJson.details || '';
+    } catch (_e) {
+      // ignore parse failure
+    }
+    if (res.status === 401 || res.status === 403) {
+      throw new Error('Session expired — please tap your avatar to sign in again.');
+    }
+    throw new Error('Could not publish challenge' + (detail ? ': ' + detail : '.'));
+  }
 
   const createdArr = (await res.json()) as Challenge[];
   const created = createdArr[0];
@@ -459,11 +487,16 @@ export async function createChallengeRemote(
     };
   });
 
-  await fetch(SUPABASE_URL + '/rest/v1/kanban_cards', {
-    method: 'POST',
-    headers: buildHeaders(activeUser.accessToken),
-    body: JSON.stringify(cardsToInsert),
-  });
+  if (cardsToInsert.length > 0) {
+    const cardsRes = await fetch(SUPABASE_URL + '/rest/v1/kanban_cards', {
+      method: 'POST',
+      headers: buildHeaders(activeUser.accessToken),
+      body: JSON.stringify(cardsToInsert),
+    });
+    if (!cardsRes.ok) {
+      throw new Error('Challenge created, but starter loadout could not be added.');
+    }
+  }
 
   return created;
 }

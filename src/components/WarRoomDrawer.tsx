@@ -8,6 +8,7 @@ import type {
   SquadMember,
 } from '../lib/types';
 import { cardClaimCount, cardTargetCount, computeReadiness, isCardFulfilled } from '../lib/readiness';
+import { QuarterHourPicker, defaultUpcomingSlotIso } from './QuarterHourPicker';
 
 const MAX_LOADOUT_ITEMS = 12;
 const AVATAR_PALETTE = ['#22A06B', '#D97706', '#2563EB', '#0D9488', '#C2410C', '#64748B'];
@@ -143,7 +144,9 @@ export function WarRoomDrawer({
   const [newTarget, setNewTarget] = useState(2);
   const [assignSelf, setAssignSelf] = useState(true);
 
-  const [newDateInput, setNewDateInput] = useState('');
+  const [newDateInput, setNewDateInput] = useState(function () {
+    return defaultUpcomingSlotIso();
+  });
   const [handshakeInput, setHandshakeInput] = useState('');
   const [soloDemoMode, setSoloDemoMode] = useState(false);
   const [legacySummary, setLegacySummary] = useState('');
@@ -262,7 +265,6 @@ export function WarRoomDrawer({
     await runAction(async function () {
       const iso = new Date(newDateInput).toISOString();
       await onProposeDate(iso);
-      setNewDateInput('');
     }, 'Time suggested for the squad.');
   }
 
@@ -593,17 +595,14 @@ export function WarRoomDrawer({
                       </div>
                     );
                   })}
-                  <form class="inline-paper-form" onSubmit={handleAddProposal}>
-                    <input
-                      type="datetime-local"
+                  <form class="suggest-date-form" onSubmit={handleAddProposal}>
+                    <QuarterHourPicker
                       value={newDateInput}
-                      onInput={function (e) {
-                        setNewDateInput((e.target as HTMLInputElement).value);
-                      }}
-                      aria-label="Suggest date and time"
+                      onChange={setNewDateInput}
+                      ariaLabel="Suggest date and time"
                     />
-                    <button type="submit" class="btn-pill-action" disabled={busy || !newDateInput}>
-                      Suggest
+                    <button type="submit" class="btn-pill-action active full-width" disabled={busy || !newDateInput}>
+                      Suggest Time
                     </button>
                   </form>
                 </div>

@@ -947,6 +947,9 @@ export function App() {
             setPickingPin(true);
           }}
           onUseGpsPin={handleUseGpsForPin}
+          onSelectAddressCoords={function (lat, lng) {
+            setPickedCoords([lat, lng]);
+          }}
           onClose={function () {
             setShowDropModal(false);
             setPickingPin(false);
