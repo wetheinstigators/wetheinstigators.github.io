@@ -1,4 +1,5 @@
 -- We the Instigators: Initial Schema (PostgreSQL + PostGIS + RLS + Storage)
+-- Fully idempotent so fresh databases and already-provisioned projects sync cleanly.
 
 create extension if not exists postgis with schema extensions;
 
@@ -166,30 +167,36 @@ alter table public.squad_members enable row level security;
 alter table public.date_proposals enable row level security;
 alter table public.kudos enable row level security;
 
+drop policy if exists "Profiles readable by everyone" on public.profiles;
 create policy "Profiles readable by everyone"
   on public.profiles for select
   using (true);
 
+drop policy if exists "Users insert own profile" on public.profiles;
 create policy "Users insert own profile"
   on public.profiles for insert
   to authenticated
   with check ((select auth.uid()) = id);
 
+drop policy if exists "Users update own profile" on public.profiles;
 create policy "Users update own profile"
   on public.profiles for update
   to authenticated
   using ((select auth.uid()) = id)
   with check ((select auth.uid()) = id);
 
+drop policy if exists "Challenges readable by everyone" on public.challenges;
 create policy "Challenges readable by everyone"
   on public.challenges for select
   using (true);
 
+drop policy if exists "Authenticated users create challenges" on public.challenges;
 create policy "Authenticated users create challenges"
   on public.challenges for insert
   to authenticated
   with check ((select auth.uid()) = creator_id or creator_id is null);
 
+drop policy if exists "Creator or squad member updates challenge" on public.challenges;
 create policy "Creator or squad member updates challenge"
   on public.challenges for update
   to authenticated
@@ -203,21 +210,25 @@ create policy "Creator or squad member updates challenge"
   )
   with check (true);
 
+drop policy if exists "Kanban cards readable by everyone" on public.kanban_cards;
 create policy "Kanban cards readable by everyone"
   on public.kanban_cards for select
   using (true);
 
+drop policy if exists "Authenticated users add kanban cards" on public.kanban_cards;
 create policy "Authenticated users add kanban cards"
   on public.kanban_cards for insert
   to authenticated
   with check ((select auth.uid()) is not null);
 
+drop policy if exists "Authenticated users claim or advance kanban cards" on public.kanban_cards;
 create policy "Authenticated users claim or advance kanban cards"
   on public.kanban_cards for update
   to authenticated
   using ((select auth.uid()) is not null)
   with check ((select auth.uid()) is not null);
 
+drop policy if exists "Creator removes kanban card" on public.kanban_cards;
 create policy "Creator removes kanban card"
   on public.kanban_cards for delete
   to authenticated
@@ -229,45 +240,54 @@ create policy "Creator removes kanban card"
     )
   );
 
+drop policy if exists "Squad rosters readable by everyone" on public.squad_members;
 create policy "Squad rosters readable by everyone"
   on public.squad_members for select
   using (true);
 
+drop policy if exists "Users join squad as themselves" on public.squad_members;
 create policy "Users join squad as themselves"
   on public.squad_members for insert
   to authenticated
   with check ((select auth.uid()) = user_id);
 
+drop policy if exists "Users update own squad status" on public.squad_members;
 create policy "Users update own squad status"
   on public.squad_members for update
   to authenticated
   using ((select auth.uid()) = user_id)
   with check ((select auth.uid()) = user_id);
 
+drop policy if exists "Users leave squad" on public.squad_members;
 create policy "Users leave squad"
   on public.squad_members for delete
   to authenticated
   using ((select auth.uid()) = user_id);
 
+drop policy if exists "Date proposals readable by everyone" on public.date_proposals;
 create policy "Date proposals readable by everyone"
   on public.date_proposals for select
   using (true);
 
+drop policy if exists "Authenticated users propose dates" on public.date_proposals;
 create policy "Authenticated users propose dates"
   on public.date_proposals for insert
   to authenticated
   with check ((select auth.uid()) = proposed_by);
 
+drop policy if exists "Authenticated users vote on date proposals" on public.date_proposals;
 create policy "Authenticated users vote on date proposals"
   on public.date_proposals for update
   to authenticated
   using ((select auth.uid()) is not null)
   with check ((select auth.uid()) is not null);
 
+drop policy if exists "Kudos readable by everyone" on public.kudos;
 create policy "Kudos readable by everyone"
   on public.kudos for select
   using (true);
 
+drop policy if exists "Users award kudos from themselves" on public.kudos;
 create policy "Users award kudos from themselves"
   on public.kudos for insert
   to authenticated
@@ -284,10 +304,12 @@ values (
 )
 on conflict (id) do nothing;
 
+drop policy if exists "Public read raid legacy photos" on storage.objects;
 create policy "Public read raid legacy photos"
   on storage.objects for select
   using (bucket_id = 'raid-legacies');
 
+drop policy if exists "Authenticated upload raid legacy photos" on storage.objects;
 create policy "Authenticated upload raid legacy photos"
   on storage.objects for insert
   to authenticated
