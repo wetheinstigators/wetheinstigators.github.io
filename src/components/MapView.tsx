@@ -218,9 +218,9 @@ export function MapView({
     });
 
     L.tileLayer(MAP_TILE_URL, {
-      subdomains: 'abcd',
+      subdomains: 'abc',
       maxZoom: 19,
-      attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OSM</a> &amp; <a href="https://carto.com/">CARTO</a>',
+      attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OSM</a> &amp; <a href="https://www.hotosm.org/">HOT</a>',
     }).addTo(map);
 
     const hitGroup = L.layerGroup().addTo(map);

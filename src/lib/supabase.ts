@@ -15,7 +15,7 @@ export const SUPABASE_ANON_KEY =
   import.meta.env.VITE_SUPABASE_ANON_KEY || 'sb_publishable_3PCBXLjDRUlWkstovgcXRQ_T_e8KMts';
 export const MAP_TILE_URL =
   import.meta.env.VITE_MAP_TILE_URL ||
-  'https://{s}.basemaps.cartocdn.com/rastertiles/voyager/{z}/{x}/{y}{r}.png';
+  'https://{s}.tile.openstreetmap.fr/hot/{z}/{x}/{y}.png';
 
 const SESSION_KEY = 'wti_auth_session_v1';
 const CHALLENGES_CACHE_KEY = 'wti_cached_challenges_v1';

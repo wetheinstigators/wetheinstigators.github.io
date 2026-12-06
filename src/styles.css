@@ -43,8 +43,8 @@ body,
 
 /* Option C warm sunlit tabletop colour-grading on Voyager raster tiles */
 .map-canvas .leaflet-tile-pane {
-  -webkit-filter: saturate(1.42) contrast(1.04) brightness(1.03) sepia(0.07);
-  filter: saturate(1.42) contrast(1.04) brightness(1.03) sepia(0.07);
+  -webkit-filter: saturate(1.25) contrast(1.03) brightness(1.03) sepia(0.06);
+  filter: saturate(1.25) contrast(1.03) brightness(1.03) sepia(0.06);
 }
 
 .map-canvas .leaflet-control-attribution {
