@@ -7,7 +7,6 @@ import { QuarterHourPicker, defaultUpcomingSlotIso } from './QuarterHourPicker';
 interface Props {
   pickedLat: number;
   pickedLng: number;
-  hasCustomPin: boolean;
   hidden?: boolean;
   cloneFrom?: Challenge | null;
   onStartPickOnMap: () => void;
@@ -33,7 +32,6 @@ interface Props {
 export function DropBeaconModal({
   pickedLat,
   pickedLng,
-  hasCustomPin,
   hidden,
   cloneFrom,
   onStartPickOnMap,
@@ -94,7 +92,7 @@ export function DropBeaconModal({
     onSelectAddressCoords(hit.lat, hit.lng);
     setAddressQuery(hit.label);
     setAddrHits([]);
-    setAddrStatus('Pinned: ' + hit.label);
+    setAddrStatus(null);
     if (!placeLabel.trim()) {
       setPlaceLabel(hit.label.slice(0, 100));
     }
@@ -214,12 +212,6 @@ export function DropBeaconModal({
             </button>
           </div>
 
-          <div class="pin-coords">
-            <span class="small muted">{hasCustomPin ? 'Pin set' : 'Map centre'}</span>
-            <span class="small muted">
-              {pickedLat.toFixed(4)}, {pickedLng.toFixed(4)}
-            </span>
-          </div>
         </div>
 
         {error && <div class="paper-notice error">{error}</div>}
@@ -280,7 +272,7 @@ export function DropBeaconModal({
           </label>
 
           <label class="field-label">
-            Short Note (optional)
+            Short Note
             <input
               type="text"
               class="paper-input"
@@ -305,12 +297,12 @@ export function DropBeaconModal({
                 }
               }}
             />
-            <span>Leave undated (squad picks time)</span>
+            <span>Leave undated</span>
           </label>
 
           {!isUndated && (
             <div class="field-label">
-              Date & Time (15-min steps)
+              Date & Time
               <QuarterHourPicker
                 value={startsAt}
                 onChange={setStartsAt}

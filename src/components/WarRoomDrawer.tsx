@@ -59,6 +59,26 @@ function formatShortDate(iso: string | null): string {
   }
 }
 
+function getCountdownLabel(challenge: Challenge, nowMs: number): string {
+  if (!challenge.starts_at) return 'Date not set';
+  const startMs = new Date(challenge.starts_at).getTime();
+  if (!isFinite(startMs)) return 'Date not set';
+
+  const diff = startMs - nowMs;
+  if (diff > 0) {
+    const minutes = Math.ceil(diff / 60000);
+    if (minutes >= 60) return 'T-' + Math.ceil(minutes / 60) + 'h';
+    return 'T-' + minutes + 'm';
+  }
+
+  const elapsed = Math.floor((nowMs - startMs) / 60000);
+  const duration = Math.max(0, challenge.duration_mins || 0);
+  if (elapsed >= duration) return 'Raid complete';
+  const hours = Math.floor(elapsed / 60);
+  const mins = elapsed % 60;
+  return 'T+' + hours + ':' + (mins < 10 ? '0' : '') + mins;
+}
+
 function avatarTone(name: string): string {
   let hash = 0;
   for (let i = 0; i < name.length; i++) {
@@ -154,6 +174,16 @@ export function WarRoomDrawer({
   const [lightboxOpen, setLightboxOpen] = useState(false);
   const [busy, setBusy] = useState(false);
   const [feedback, setFeedback] = useState<string | null>(null);
+  const [clockNow, setClockNow] = useState(Date.now());
+
+  useEffect(function () {
+    const timer = window.setInterval(function () {
+      setClockNow(Date.now());
+    }, 30000);
+    return function () {
+      window.clearInterval(timer);
+    };
+  }, []);
 
   useEffect(
     function () {
@@ -169,6 +199,8 @@ export function WarRoomDrawer({
 
   const readiness = computeReadiness(challenge, cards);
   const visualSquad = buildVisualSquad(squadMembers, cards);
+  const countdownLabel = getCountdownLabel(challenge, clockNow);
+  const shortNote = challenge.goal && challenge.goal.trim() !== challenge.title.trim() ? challenge.goal : '';
 
   const myMember = user
     ? squadMembers.find(function (m) {
@@ -441,6 +473,7 @@ export function WarRoomDrawer({
           <p class="sheet-meta">
             {challenge.place_label} · {formatShortDate(challenge.starts_at)}
           </p>
+          {shortNote && <p class="challenge-short-note">{shortNote}</p>}
         </header>
 
         {/* Stepped Emerald Readiness Track */}
@@ -740,19 +773,13 @@ export function WarRoomDrawer({
           ) : (
             /* On the Day Tab (Eyes-Up Field Card) */
             <div class="day-panel">
-              {challenge.goal && <p class="day-goal">{challenge.goal}</p>}
+              <div class="raid-countdown" aria-live="polite">{countdownLabel}</div>
 
               <div class="day-facts">
                 <div class="day-fact-row">
                   <span class="fact-key">Meet</span>
                   <span class="fact-val">{challenge.place_label}</span>
                 </div>
-                {challenge.backup_plan && (
-                  <div class="day-fact-row">
-                    <span class="fact-key">Backup</span>
-                    <span class="fact-val">{challenge.backup_plan}</span>
-                  </div>
-                )}
                 <div class="day-fact-row">
                   <span class="fact-key">Code</span>
                   <code class="handshake-code">{challenge.handshake_code}</code>

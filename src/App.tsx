@@ -939,7 +939,6 @@ export function App() {
         <DropBeaconModal
           pickedLat={activePinLat}
           pickedLng={activePinLng}
-          hasCustomPin={Boolean(pickedCoords)}
           hidden={pickingPin}
           cloneFrom={cloneSource}
           onStartPickOnMap={function () {
