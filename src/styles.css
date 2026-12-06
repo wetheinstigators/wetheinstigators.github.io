@@ -11,121 +11,22 @@ body,
   height: 100%;
   font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
   color: #111827;
-  background: #f3f4f6;
+  background: #e8f5e9;
   -webkit-text-size-adjust: 100%;
-}
-
-.shell {
-  display: flex;
-  flex-direction: column;
-  height: 100%;
-  width: 100%;
   overflow: hidden;
 }
 
-.topbar {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  background: #14532d;
-  color: #ffffff;
-  padding: 8px 10px;
-  min-height: 48px;
-}
-
-.brand {
-  display: flex;
-  flex-direction: column;
-  line-height: 1.15;
-}
-
-.brand strong {
-  font-size: 15px;
-  letter-spacing: -0.01em;
-}
-
-.brand .sub {
-  font-size: 11px;
-  color: #bbf7d0;
-}
-
-.btn-top {
-  min-height: 36px;
-  padding: 6px 10px;
-  border-radius: 8px;
-  border: 1px solid #86efac;
-  background: rgba(255, 255, 255, 0.14);
-  color: #ffffff;
-  font-size: 12px;
-  font-weight: 600;
-  cursor: pointer;
-}
-
-.filter-bar {
-  display: flex;
-  align-items: center;
-  overflow-x: auto;
-  -webkit-overflow-scrolling: touch;
-  gap: 6px;
-  padding: 6px 8px;
-  background: #ffffff;
-  border-bottom: 1px solid #e5e7eb;
-}
-
-.radius-select {
-  flex: 0 0 auto;
-  min-height: 34px;
-  padding: 4px 8px;
-  border-radius: 999px;
-  border: 1px solid #15803d;
-  background: #ecfdf5;
-  color: #14532d;
-  font-size: 12px;
-  font-weight: 700;
-}
-
-.filter-chip {
-  flex: 0 0 auto;
-  min-height: 34px;
-  padding: 5px 10px;
-  border-radius: 999px;
-  border: 1px solid #d1d5db;
-  background: #ffffff;
-  color: #374151;
-  font-size: 12px;
-  font-weight: 600;
-  cursor: pointer;
-}
-
-.filter-chip.active {
-  background: #14532d;
-  border-color: #14532d;
-  color: #ffffff;
-}
-
-.filter-chip.active-gold {
-  background: #fef3c7;
-  border-color: #d97706;
-  color: #78350f;
-}
-
-.offline-banner {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  padding: 6px 10px;
-  background: #fef3c7;
-  border-bottom: 1px solid #f59e0b;
-  color: #78350f;
-  font-size: 12px;
-  font-weight: 600;
-}
-
-.map-stage {
+.game-viewport {
   position: relative;
-  flex: 1 1 auto;
-  min-height: 200px;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+}
+
+.map-fullscreen {
+  position: relative;
+  width: 100%;
+  height: 100%;
 }
 
 .map-wrap {
@@ -137,13 +38,27 @@ body,
 .map-canvas {
   width: 100%;
   height: 100%;
+  background: #f5f1e6;
+}
+
+/* Option C warm sunlit tabletop colour-grading on Voyager raster tiles */
+.map-canvas .leaflet-tile-pane {
+  -webkit-filter: saturate(1.42) contrast(1.04) brightness(1.03) sepia(0.07);
+  filter: saturate(1.42) contrast(1.04) brightness(1.03) sepia(0.07);
+}
+
+.map-canvas .leaflet-control-attribution {
+  font-size: 9px;
+  padding: 1px 5px;
+  background: rgba(255, 255, 255, 0.72);
+  border-top-left-radius: 6px;
 }
 
 .map-canvas.picking-cursor {
   cursor: crosshair;
 }
 
-.pulse-overlay {
+.game-overlay-canvas {
   position: absolute;
   top: 0;
   left: 0;
@@ -151,17 +66,234 @@ body,
   z-index: 420;
 }
 
+/* ---- Option A Floating Minimal Game HUD ---- */
+
+.hud-top-left {
+  position: absolute;
+  top: 12px;
+  left: 12px;
+  z-index: 620;
+}
+
+.hud-top-right {
+  position: absolute;
+  top: 12px;
+  right: 12px;
+  z-index: 620;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  align-items: flex-end;
+}
+
+.hud-top-center {
+  position: absolute;
+  top: 14px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 610;
+  pointer-events: none;
+}
+
+.hud-avatar {
+  position: relative;
+  width: 46px;
+  height: 46px;
+  border-radius: 50%;
+  border: 3px solid #ffffff;
+  background: linear-gradient(160deg, #38bdf8 0%, #0284c7 100%);
+  color: #ffffff;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0;
+  cursor: pointer;
+  box-shadow: 0 4px 14px rgba(15, 23, 42, 0.28);
+}
+
+.hud-avatar.signed-in {
+  background: linear-gradient(160deg, #34d399 0%, #059669 100%);
+}
+
+.avatar-initials {
+  font-size: 15px;
+  font-weight: 800;
+  letter-spacing: 0.02em;
+}
+
+.online-pip {
+  position: absolute;
+  right: -1px;
+  bottom: -1px;
+  width: 12px;
+  height: 12px;
+  border-radius: 50%;
+  background: #22c55e;
+  border: 2px solid #ffffff;
+}
+
+.hud-circle-btn {
+  position: relative;
+  width: 44px;
+  height: 44px;
+  border-radius: 50%;
+  border: 2px solid rgba(255, 255, 255, 0.95);
+  background: rgba(255, 255, 255, 0.92);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0;
+  cursor: pointer;
+  box-shadow: 0 4px 14px rgba(15, 23, 42, 0.22);
+}
+
+.hud-circle-btn.active {
+  background: #ecfdf5;
+  border-color: #16a34a;
+}
+
+.filter-pip {
+  position: absolute;
+  top: 4px;
+  right: 4px;
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  background: #16a34a;
+  border: 1.5px solid #ffffff;
+}
+
+.hud-popover {
+  position: absolute;
+  top: 54px;
+  width: 228px;
+  max-width: calc(100vw - 24px);
+  background: rgba(255, 255, 255, 0.97);
+  border: 1px solid #d1d5db;
+  border-radius: 14px;
+  padding: 10px 12px;
+  box-shadow: 0 10px 28px rgba(15, 23, 42, 0.24);
+  z-index: 680;
+}
+
+.hud-popover-left {
+  left: 0;
+}
+
+.hud-popover-right {
+  right: 0;
+  top: 104px;
+}
+
+.popover-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 8px;
+  font-size: 13px;
+}
+
+.popover-title {
+  font-size: 14px;
+  font-weight: 800;
+}
+
+.popover-section {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  margin-bottom: 8px;
+}
+
+.popover-select {
+  width: 100%;
+  min-height: 38px;
+  padding: 5px 8px;
+  border-radius: 8px;
+  border: 1px solid #d1d5db;
+  background: #ffffff;
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.popover-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+
+.btn-link-sm {
+  background: none;
+  border: none;
+  color: #15803d;
+  font-size: 12px;
+  font-weight: 700;
+  cursor: pointer;
+  padding: 2px 4px;
+}
+
+/* Bottom-Center Glossy Emerald Game CTA ('+ Drop Challenge') */
+.hud-bottom-center {
+  position: absolute;
+  bottom: 20px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 620;
+}
+
+.btn-drop-challenge {
+  min-height: 50px;
+  padding: 0 24px;
+  border-radius: 999px;
+  border: 3px solid #ffffff;
+  background: linear-gradient(180deg, #22c55e 0%, #15803d 100%);
+  color: #ffffff;
+  font-size: 16px;
+  font-weight: 800;
+  letter-spacing: -0.01em;
+  white-space: nowrap;
+  cursor: pointer;
+  box-shadow: 0 6px 20px rgba(21, 128, 61, 0.45), inset 0 2px 3px rgba(255, 255, 255, 0.35);
+}
+
+.btn-drop-challenge:active {
+  transform: scale(0.97);
+}
+
+.map-toast-pill {
+  background: rgba(15, 23, 42, 0.82);
+  color: #ffffff;
+  padding: 5px 12px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 600;
+}
+
+.offline-pill {
+  pointer-events: auto;
+  border: 1.5px solid #f59e0b;
+  background: #fef3c7;
+  color: #78350f;
+  padding: 5px 12px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 700;
+  box-shadow: 0 3px 10px rgba(0, 0, 0, 0.18);
+  cursor: pointer;
+}
+
+/* ---- Pin Picker Banner ---- */
 .pin-banner {
   position: absolute;
-  bottom: 12px;
+  bottom: 14px;
   left: 10px;
   right: 10px;
   z-index: 650;
   background: #ffffff;
-  border: 2px solid #2563eb;
-  border-radius: 12px;
-  padding: 10px;
-  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.25);
+  border: 2.5px solid #2563eb;
+  border-radius: 14px;
+  padding: 10px 12px;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.28);
   display: flex;
   flex-direction: column;
   gap: 8px;
@@ -196,82 +328,27 @@ body,
   gap: 6px;
 }
 
-.legend {
-  position: absolute;
-  top: 8px;
-  right: 8px;
-  z-index: 500;
-  background: rgba(255, 255, 255, 0.94);
-  border: 1px solid #d1d5db;
-  border-radius: 8px;
-  padding: 5px 8px;
-  font-size: 11px;
-  display: flex;
-  flex-direction: column;
-  gap: 3px;
-}
-
-.dot {
-  display: inline-block;
-  width: 9px;
-  height: 9px;
-  border-radius: 50%;
-  margin-right: 4px;
-  vertical-align: middle;
-}
-
-.dot-active { background: #16a34a; }
-.dot-open { background: #fb923c; }
-.dot-legacy { background: #f59e0b; border: 1px solid #78350f; }
-
-.fab-group {
-  position: absolute;
-  bottom: 14px;
-  right: 10px;
-  left: 10px;
-  z-index: 500;
-  display: flex;
-  justify-content: space-between;
-  pointer-events: none;
-}
-
-.btn-fab,
-.btn-fab-secondary {
-  pointer-events: auto;
-  min-height: 44px;
-  padding: 10px 14px;
+/* ---- Filter Chips ---- */
+.filter-chip {
+  flex: 0 0 auto;
+  min-height: 32px;
+  padding: 4px 10px;
   border-radius: 999px;
-  font-size: 13px;
-  font-weight: 700;
-  cursor: pointer;
-  box-shadow: 0 3px 10px rgba(0, 0, 0, 0.22);
-}
-
-.btn-fab {
-  border: none;
-  background: #15803d;
-  color: #ffffff;
-}
-
-.btn-fab-secondary {
   border: 1px solid #d1d5db;
   background: #ffffff;
-  color: #111827;
-}
-
-.map-toast {
-  position: absolute;
-  top: 10px;
-  left: 50%;
-  transform: translateX(-50%);
-  z-index: 600;
-  background: #111827;
-  color: #ffffff;
-  padding: 6px 12px;
-  border-radius: 999px;
+  color: #374151;
   font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
 }
 
+.filter-chip.active {
+  background: #15803d;
+  border-color: #15803d;
+  color: #ffffff;
+}
+
+/* ---- War-Room Bottom Drawer ---- */
 .drawer {
   position: fixed;
   left: 0;
@@ -282,9 +359,9 @@ body,
   -webkit-overflow-scrolling: touch;
   z-index: 800;
   background: #ffffff;
-  border-top-left-radius: 16px;
-  border-top-right-radius: 16px;
-  box-shadow: 0 -6px 24px rgba(0, 0, 0, 0.25);
+  border-top-left-radius: 18px;
+  border-top-right-radius: 18px;
+  box-shadow: 0 -8px 28px rgba(15, 23, 42, 0.28);
   padding: 12px;
 }
 
@@ -521,8 +598,8 @@ body,
 }
 
 .lane-tab.active {
-  background: #14532d;
-  border-color: #14532d;
+  background: #15803d;
+  border-color: #15803d;
   color: #ffffff;
 }
 
@@ -875,7 +952,7 @@ body,
 
 .btn-primary {
   border: none;
-  background: #15803d;
+  background: linear-gradient(180deg, #22c55e 0%, #15803d 100%);
   color: #ffffff;
 }
 
@@ -930,7 +1007,7 @@ body,
   overflow-y: auto;
   -webkit-overflow-scrolling: touch;
   background: #ffffff;
-  border-radius: 14px;
+  border-radius: 16px;
   padding: 14px;
 }
 

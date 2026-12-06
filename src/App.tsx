@@ -39,6 +39,12 @@ import { CelebrationCanvas } from './components/CelebrationCanvas';
 
 const DEFAULT_CENTER: [number, number] = [51.533, -0.048];
 
+function userInitials(name: string): string {
+  const parts = name.trim().split(/\s+/);
+  if (parts.length >= 2) return (parts[0][0] + parts[1][0]).toUpperCase();
+  return name.trim().slice(0, 2).toUpperCase() || 'ME';
+}
+
 export function App() {
   const [user, setUser] = useState<AuthUser | null>(function () {
     return loadSavedSession();
@@ -52,8 +58,11 @@ export function App() {
 
   const [activeStepFilter, setActiveStepFilter] = useState<NhsStepId | null>(null);
   const [showLegacies, setShowLegacies] = useState(true);
-  const [center, setCenter] = useState<[number, number]>(DEFAULT_CENTER);
+  const [showFilters, setShowFilters] = useState(false);
+
+  const [playerPos, setPlayerPos] = useState<[number, number] | null>(null);
   const [radiusMeters, setRadiusMeters] = useState<number>(50000);
+  const [fitTrigger, setFitTrigger] = useState<number>(0);
 
   const [selected, setSelected] = useState<Challenge | null>(null);
   const [cards, setCards] = useState<KanbanCard[]>([]);
@@ -68,43 +77,77 @@ export function App() {
   const [pickedCoords, setPickedCoords] = useState<[number, number] | null>(null);
   const [cloneSource, setCloneSource] = useState<Challenge | null>(null);
   const [showAuthModal, setShowAuthModal] = useState(false);
+  const [showProfileMenu, setShowProfileMenu] = useState(false);
   const [celebrating, setCelebrating] = useState(false);
 
   const [savedOfflinePlanAvailable, setSavedOfflinePlanAvailable] = useState(function () {
     return Boolean(loadLatestOfflineFieldPlan());
   });
 
-  useEffect(function () {
-    function handleOnline() {
-      setIsOffline(false);
-      loadNearbyChallenges(center[0], center[1], radiusMeters);
-    }
-    function handleOffline() {
-      setIsOffline(true);
-    }
-    window.addEventListener('online', handleOnline);
-    window.addEventListener('offline', handleOffline);
-    return function () {
-      window.removeEventListener('online', handleOnline);
-      window.removeEventListener('offline', handleOffline);
-    };
-  }, [center[0], center[1], radiusMeters]);
+  const anchorCenter = playerPos || DEFAULT_CENTER;
+  const hasActiveFilter = activeStepFilter !== null || !showLegacies || radiusMeters < 50000;
 
-  async function loadNearbyChallenges(lat: number, lng: number, radiusM: number) {
+  // Automatically request player location on launch and center/frame 5-10 beacons
+  useEffect(function () {
+    if (!navigator.geolocation) return;
+    navigator.geolocation.getCurrentPosition(
+      function (pos) {
+        setPlayerPos([pos.coords.latitude, pos.coords.longitude]);
+        setFitTrigger(function (n) {
+          return n + 1;
+        });
+      },
+      function () {
+        // Permission declined or unavailable — stays cleanly centered on nearest beacons
+      },
+      { enableHighAccuracy: false, timeout: 6500, maximumAge: 60000 }
+    );
+  }, []);
+
+  useEffect(
+    function () {
+      function handleOnline() {
+        setIsOffline(false);
+        loadNearbyChallenges(anchorCenter[0], anchorCenter[1], radiusMeters, false);
+      }
+      function handleOffline() {
+        setIsOffline(true);
+      }
+      window.addEventListener('online', handleOnline);
+      window.addEventListener('offline', handleOffline);
+      return function () {
+        window.removeEventListener('online', handleOnline);
+        window.removeEventListener('offline', handleOffline);
+      };
+    },
+    [anchorCenter[0], anchorCenter[1], radiusMeters]
+  );
+
+  async function loadNearbyChallenges(
+    lat: number,
+    lng: number,
+    radiusM: number,
+    shouldAutoFit: boolean
+  ) {
     setLoadingMap(true);
     setSyncError(null);
     try {
       const list = await fetchNearbyChallenges(lat, lng, radiusM);
       setChallenges(list);
       setIsOffline(false);
+      if (shouldAutoFit) {
+        setFitTrigger(function (n) {
+          return n + 1;
+        });
+      }
     } catch (err) {
       const cached = loadOfflineChallenges();
       if (cached.length > 0) {
         setChallenges(cached);
         setIsOffline(true);
-        setSyncError('Offline Mode — showing cached neighbourhood beacons.');
+        setSyncError('Offline — cached map');
       } else {
-        setSyncError(err instanceof Error ? err.message : 'Offline — could not reach Supabase.');
+        setSyncError(err instanceof Error ? err.message : 'Offline');
       }
     } finally {
       setLoadingMap(false);
@@ -113,9 +156,9 @@ export function App() {
 
   useEffect(
     function () {
-      loadNearbyChallenges(center[0], center[1], radiusMeters);
+      loadNearbyChallenges(anchorCenter[0], anchorCenter[1], radiusMeters, true);
     },
-    [center[0], center[1], radiusMeters]
+    [radiusMeters]
   );
 
   function persistCurrentPlan(
@@ -136,6 +179,8 @@ export function App() {
   }
 
   async function openWarRoom(ch: Challenge) {
+    setShowFilters(false);
+    setShowProfileMenu(false);
     setSelected(ch);
     setLoadingRoom(true);
     setRoomIsOfflineCache(false);
@@ -176,19 +221,28 @@ export function App() {
     setRoomCachedAt(cached.cachedAt);
   }
 
-  function handleLocateMe() {
-    if (!navigator.geolocation) return;
+  function handleCompassRecenter() {
+    setShowFilters(false);
+    setShowProfileMenu(false);
+    if (!navigator.geolocation) {
+      setFitTrigger(function (n) {
+        return n + 1;
+      });
+      return;
+    }
     navigator.geolocation.getCurrentPosition(
       function (pos) {
-        setCenter([pos.coords.latitude, pos.coords.longitude]);
-        if (radiusMeters >= 50000) {
-          setRadiusMeters(2000);
-        }
+        setPlayerPos([pos.coords.latitude, pos.coords.longitude]);
+        setFitTrigger(function (n) {
+          return n + 1;
+        });
       },
       function () {
-        // user declined or unavailable
+        setFitTrigger(function (n) {
+          return n + 1;
+        });
       },
-      { enableHighAccuracy: false, timeout: 8000 }
+      { enableHighAccuracy: true, timeout: 6500 }
     );
   }
 
@@ -196,8 +250,9 @@ export function App() {
     if (!navigator.geolocation) return;
     navigator.geolocation.getCurrentPosition(
       function (pos) {
-        setPickedCoords([pos.coords.latitude, pos.coords.longitude]);
-        setCenter([pos.coords.latitude, pos.coords.longitude]);
+        const coords: [number, number] = [pos.coords.latitude, pos.coords.longitude];
+        setPlayerPos(coords);
+        setPickedCoords(coords);
       },
       function () {
         // ignore if denied
@@ -412,15 +467,20 @@ export function App() {
   async function handleVerifyComplete() {
     if (!user || !selected) return;
     const nowIso = new Date().toISOString();
+    const existingCheckIn =
+      squadMembers.find(function (m) {
+        return m.user_id === user.id;
+      })?.checked_in_at || nowIso;
+
     const nextSquad = ensureSquadMemberLocal(squadMembers, selected.id, user, {
-      checked_in_at: (squadMembers.find(function (m) { return m.user_id === user.id; })?.checked_in_at) || nowIso,
+      checked_in_at: existingCheckIn,
       verified_complete_at: nowIso,
     });
     setSquadMembers(nextSquad);
     persistCurrentPlan(selected, cards, nextSquad, proposals);
     if (!user.isLocalGuest) {
       await upsertSquadMemberRemote(user, selected.id, {
-        checked_in_at: nowIso,
+        checked_in_at: existingCheckIn,
         verified_complete_at: nowIso,
       });
     }
@@ -462,7 +522,6 @@ export function App() {
       await completeRaidLegacyRemote(user, selected.id, summary, photoUrl);
     }
 
-    // Trigger lightweight HTML5 Canvas 2D celebration confetti burst!
     setCelebrating(true);
   }
 
@@ -547,7 +606,7 @@ export function App() {
     }
 
     const created = await createChallengeRemote(user, data, data.starterCards);
-    await loadNearbyChallenges(center[0], center[1], radiusMeters);
+    await loadNearbyChallenges(anchorCenter[0], anchorCenter[1], radiusMeters, false);
     await openWarRoom(created);
   }
 
@@ -557,116 +616,216 @@ export function App() {
     return true;
   });
 
-  const activePinLat = pickedCoords ? pickedCoords[0] : center[0];
-  const activePinLng = pickedCoords ? pickedCoords[1] : center[1];
+  const activePinLat = pickedCoords ? pickedCoords[0] : anchorCenter[0];
+  const activePinLng = pickedCoords ? pickedCoords[1] : anchorCenter[1];
 
   return (
-    <div class="shell">
-      <header class="topbar">
-        <div class="brand">
-          <strong>We the Instigators</strong>
-          <span class="sub">Hyper-Local Co-op Raids</span>
-        </div>
-        <div class="top-actions">
-          {user ? (
-            <button
-              type="button"
-              class="btn-top"
-              onClick={function () {
-                clearSession();
-                setUser(null);
-              }}
-              title="Tap to sign out"
-            >
-              {user.displayName} {user.isLocalGuest ? '(Local)' : user.isAnonymous ? '(Live)' : ''}
-            </button>
-          ) : (
-            <button type="button" class="btn-top" onClick={function () { setShowAuthModal(true); }}>
-              Sign In
-            </button>
-          )}
-        </div>
-      </header>
-
-      <div class="filter-bar" aria-label="Filter by NHS 5 Steps and Radius">
-        <select
-          class="radius-select"
-          value={radiusMeters}
-          aria-label="Search radius"
-          onChange={function (e) {
-            setRadiusMeters(Number((e.target as HTMLSelectElement).value));
-          }}
-        >
-          {RADIUS_OPTIONS.map(function (opt) {
-            return (
-              <option value={opt.meters} key={opt.meters}>
-                Radius: {opt.label}
-              </option>
-            );
-          })}
-        </select>
-
-        <button
-          type="button"
-          class={'filter-chip' + (activeStepFilter === null ? ' active' : '')}
-          onClick={function () { setActiveStepFilter(null); }}
-        >
-          All ({visibleChallenges.length})
-        </button>
-        {NHS_FIVE_STEPS.map(function (s) {
-          const active = activeStepFilter === s.id;
-          return (
-            <button
-              type="button"
-              key={s.id}
-              class={'filter-chip' + (active ? ' active' : '')}
-              style={active ? { backgroundColor: s.color, borderColor: s.color, color: '#fff' } : {}}
-              onClick={function () { setActiveStepFilter(active ? null : s.id); }}
-            >
-              {s.shortLabel}
-            </button>
-          );
-        })}
-        <button
-          type="button"
-          class={'filter-chip' + (showLegacies ? ' active-gold' : '')}
-          onClick={function () { setShowLegacies(!showLegacies); }}
-        >
-          {showLegacies ? 'Legacies: On' : 'Legacies: Off'}
-        </button>
-      </div>
-
-      {(syncError || isOffline) && (
-        <div class="offline-banner">
-          <span>{syncError || 'Offline Mode — limited signal detected.'}</span>
-          {savedOfflinePlanAvailable && (
-            <button type="button" class="btn-xs" onClick={handleOpenSavedOfflinePlan}>
-              Saved Field Plan
-            </button>
-          )}
-        </div>
-      )}
-
-      <main class="map-stage">
+    <div class="game-viewport">
+      <main class="map-fullscreen">
         <MapView
           challenges={visibleChallenges}
           selectedId={selected ? selected.id : null}
           onSelect={openWarRoom}
-          center={center}
+          playerPos={playerPos}
+          fallbackCenter={DEFAULT_CENTER}
+          fitTrigger={fitTrigger}
           radiusMeters={radiusMeters}
           pickingPin={pickingPin}
-          pickedCoords={pickedCoords || center}
+          pickedCoords={pickedCoords || anchorCenter}
           onPickCoords={function (lat, lng) {
             setPickedCoords([lat, lng]);
           }}
         />
 
+        {/* Top-Left: Circular Player Avatar Badge (Option A HUD) */}
+        {!pickingPin && (
+          <div class="hud-top-left">
+            <button
+              type="button"
+              class={'hud-avatar' + (user ? ' signed-in' : '')}
+              aria-label={user ? 'Player profile: ' + user.displayName : 'Sign in to play'}
+              onClick={function () {
+                setShowFilters(false);
+                if (!user) {
+                  setShowAuthModal(true);
+                } else {
+                  setShowProfileMenu(!showProfileMenu);
+                }
+              }}
+            >
+              {user ? (
+                <span class="avatar-initials">{userInitials(user.displayName)}</span>
+              ) : (
+                <svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true">
+                  <circle cx="12" cy="8.5" r="4" fill="#ffffff" />
+                  <path d="M5 20c0-3.8 3.1-6.5 7-6.5s7 2.7 7 6.5" fill="#ffffff" />
+                </svg>
+              )}
+              {user && !user.isLocalGuest && <span class="online-pip" />}
+            </button>
+
+            {showProfileMenu && user && (
+              <div class="hud-popover hud-popover-left">
+                <div class="popover-title">{user.displayName}</div>
+                <div class="small muted">
+                  {user.isLocalGuest ? 'Offline Sandbox' : user.isAnonymous ? 'Live Instigator' : user.email}
+                </div>
+                <button
+                  type="button"
+                  class="btn-secondary full-width btn-compact"
+                  style={{ marginTop: '8px' }}
+                  onClick={function () {
+                    clearSession();
+                    setUser(null);
+                    setShowProfileMenu(false);
+                  }}
+                >
+                  Sign Out
+                </button>
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* Top-Right: Stacked Circular Compass & Filter Icon Buttons (Option A HUD) */}
+        {!pickingPin && (
+          <div class="hud-top-right">
+            <button
+              type="button"
+              class="hud-circle-btn"
+              onClick={handleCompassRecenter}
+              aria-label="Center on my location"
+              title="Center on me"
+            >
+              <svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true">
+                <polygon points="12,3 15.5,12 12,10.5 8.5,12" fill="#ef4444" />
+                <polygon points="12,21 8.5,12 12,13.5 15.5,12" fill="#64748b" />
+                <circle cx="12" cy="12" r="1.5" fill="#ffffff" />
+              </svg>
+            </button>
+
+            <button
+              type="button"
+              class={'hud-circle-btn' + (showFilters ? ' active' : '')}
+              onClick={function () {
+                setShowProfileMenu(false);
+                setShowFilters(!showFilters);
+              }}
+              aria-label="Filter challenges"
+              title="Filters"
+            >
+              <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true">
+                <line x1="4" y1="7" x2="20" y2="7" stroke="#0f172a" stroke-width="2" stroke-linecap="round" />
+                <circle cx="9" cy="7" r="2.3" fill="#ffffff" stroke="#0f172a" stroke-width="2" />
+                <line x1="4" y1="12" x2="20" y2="12" stroke="#0f172a" stroke-width="2" stroke-linecap="round" />
+                <circle cx="15" cy="12" r="2.3" fill="#ffffff" stroke="#0f172a" stroke-width="2" />
+                <line x1="4" y1="17" x2="20" y2="17" stroke="#0f172a" stroke-width="2" stroke-linecap="round" />
+                <circle cx="10" cy="17" r="2.3" fill="#ffffff" stroke="#0f172a" stroke-width="2" />
+              </svg>
+              {hasActiveFilter && <span class="filter-pip" />}
+            </button>
+
+            {showFilters && (
+              <div class="hud-popover hud-popover-right" role="region" aria-label="Challenge filters">
+                <div class="popover-head">
+                  <strong>Filter Map ({visibleChallenges.length})</strong>
+                  {hasActiveFilter && (
+                    <button
+                      type="button"
+                      class="btn-link-sm"
+                      onClick={function () {
+                        setActiveStepFilter(null);
+                        setShowLegacies(true);
+                        setRadiusMeters(50000);
+                      }}
+                    >
+                      Reset
+                    </button>
+                  )}
+                </div>
+
+                <label class="popover-section">
+                  <span class="small muted">Search Radius</span>
+                  <select
+                    class="popover-select"
+                    value={radiusMeters}
+                    onChange={function (e) {
+                      setRadiusMeters(Number((e.target as HTMLSelectElement).value));
+                    }}
+                  >
+                    {RADIUS_OPTIONS.map(function (opt) {
+                      return (
+                        <option value={opt.meters} key={opt.meters}>
+                          {opt.label === 'All' ? 'Auto (5–10 Nearest)' : opt.label}
+                        </option>
+                      );
+                    })}
+                  </select>
+                </label>
+
+                <div class="popover-section">
+                  <span class="small muted">NHS 5 Steps</span>
+                  <div class="popover-chips">
+                    {NHS_FIVE_STEPS.map(function (s) {
+                      const active = activeStepFilter === s.id;
+                      return (
+                        <button
+                          type="button"
+                          key={s.id}
+                          class={'filter-chip' + (active ? ' active' : '')}
+                          style={active ? { backgroundColor: s.color, borderColor: s.color, color: '#fff' } : {}}
+                          onClick={function () {
+                            setActiveStepFilter(active ? null : s.id);
+                          }}
+                        >
+                          {s.shortLabel}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                <label class="checkbox-inline" style={{ marginTop: '6px' }}>
+                  <input
+                    type="checkbox"
+                    checked={showLegacies}
+                    onChange={function (e) {
+                      setShowLegacies((e.target as HTMLInputElement).checked);
+                    }}
+                  />
+                  <span>Show Past Raid Legacies</span>
+                </label>
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* Discreet floating offline / loading pill at top-center only when active */}
+        {(syncError || isOffline) && !pickingPin && (
+          <div class="hud-top-center">
+            <button
+              type="button"
+              class="offline-pill"
+              onClick={savedOfflinePlanAvailable ? handleOpenSavedOfflinePlan : undefined}
+            >
+              {syncError || 'Offline'} {savedOfflinePlanAvailable ? '• Open Field Plan' : ''}
+            </button>
+          </div>
+        )}
+
+        {loadingMap && !isOffline && (
+          <div class="hud-top-center">
+            <div class="map-toast-pill">Scanning nearby...</div>
+          </div>
+        )}
+
+        {/* Bottom-Center: Glossy Emerald '+ Drop Challenge' CTA OR Pin Picker Banner */}
         {pickingPin ? (
           <div class="pin-banner" role="status">
             <div>
-              <strong>Tap the map to drop your Beacon pin</strong>
+              <strong>Tap the map to place your Challenge pin</strong>
               <div class="small muted">
-                Selected: {activePinLat.toFixed(4)}, {activePinLng.toFixed(4)}
+                {activePinLat.toFixed(4)}, {activePinLng.toFixed(4)}
               </div>
             </div>
             <div class="pin-banner-actions">
@@ -691,38 +850,27 @@ export function App() {
             </div>
           </div>
         ) : (
-          <div>
-            <div class="legend" aria-label="Map pin legend">
-              <span><i class="dot dot-active" /> Active Raid</span>
-              <span><i class="dot dot-open" /> Undated Beacon</span>
-              <span><i class="dot dot-legacy" /> Raid Legacy</span>
-            </div>
-
-            <div class="fab-group">
-              <button type="button" class="btn-fab-secondary" onClick={handleLocateMe}>
-                Locate Me
-              </button>
-              <button
-                type="button"
-                class="btn-fab"
-                onClick={function () {
-                  if (!user) {
-                    setShowAuthModal(true);
-                    return;
-                  }
-                  setCloneSource(null);
-                  setPickedCoords(null);
-                  setPickingPin(false);
-                  setShowDropModal(true);
-                }}
-              >
-                + Drop Beacon
-              </button>
-            </div>
+          <div class="hud-bottom-center">
+            <button
+              type="button"
+              class="btn-drop-challenge"
+              onClick={function () {
+                setShowFilters(false);
+                setShowProfileMenu(false);
+                if (!user) {
+                  setShowAuthModal(true);
+                  return;
+                }
+                setCloneSource(null);
+                setPickedCoords(null);
+                setPickingPin(false);
+                setShowDropModal(true);
+              }}
+            >
+              + Drop Challenge
+            </button>
           </div>
         )}
-
-        {loadingMap && <div class="map-toast">Loading neighbourhood beacons...</div>}
       </main>
 
       {selected && !pickingPin && (
@@ -735,8 +883,12 @@ export function App() {
           loading={loadingRoom}
           isOfflineCached={roomIsOfflineCache}
           cachedAt={roomCachedAt}
-          onClose={function () { setSelected(null); }}
-          onRequireAuth={function () { setShowAuthModal(true); }}
+          onClose={function () {
+            setSelected(null);
+          }}
+          onRequireAuth={function () {
+            setShowAuthModal(true);
+          }}
           onJoinSquad={handleJoinSquad}
           onToggleReadyUp={handleToggleReadyUp}
           onAdvanceCard={handleAdvanceCard}
@@ -769,7 +921,7 @@ export function App() {
           hidden={pickingPin}
           cloneFrom={cloneSource}
           onStartPickOnMap={function () {
-            if (!pickedCoords) setPickedCoords([center[0], center[1]]);
+            if (!pickedCoords) setPickedCoords([anchorCenter[0], anchorCenter[1]]);
             setPickingPin(true);
           }}
           onUseGpsPin={handleUseGpsForPin}
@@ -783,14 +935,20 @@ export function App() {
 
       {showAuthModal && (
         <AuthModal
-          onClose={function () { setShowAuthModal(false); }}
-          onSignedIn={function (u) { setUser(u); }}
+          onClose={function () {
+            setShowAuthModal(false);
+          }}
+          onSignedIn={function (u) {
+            setUser(u);
+          }}
         />
       )}
 
       <CelebrationCanvas
         active={celebrating}
-        onDone={function () { setCelebrating(false); }}
+        onDone={function () {
+          setCelebrating(false);
+        }}
       />
     </div>
   );

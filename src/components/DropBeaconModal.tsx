@@ -112,11 +112,11 @@ export function DropBeaconModal({
       style={hidden ? { display: 'none' } : undefined}
       role="dialog"
       aria-modal="true"
-      aria-label="Drop a new challenge beacon"
+      aria-label="Drop a new challenge"
     >
       <div class="modal-card">
         <div class="modal-head">
-          <h2>Drop a Beacon</h2>
+          <h2>Drop a Challenge</h2>
           <button type="button" class="icon-btn" onClick={onClose} aria-label="Close modal">
             X
           </button>
@@ -249,7 +249,7 @@ export function DropBeaconModal({
           )}
 
           <button type="submit" class="btn-primary full-width" disabled={busy}>
-            {busy ? 'Planting Beacon...' : isUndated ? 'Drop Open Beacon' : 'Launch Scheduled Raid'}
+            {busy ? 'Dropping Challenge...' : isUndated ? 'Drop Open Challenge' : 'Launch Scheduled Challenge'}
           </button>
         </form>
       </div>
