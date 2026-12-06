@@ -5,15 +5,12 @@ import type {
   Challenge,
   DateProposal,
   KanbanCard,
-  KanbanLane,
   SquadMember,
 } from '../lib/types';
-import { NHS_FIVE_STEPS } from '../lib/types';
-import { computeReadiness } from '../lib/readiness';
-import { ChargeRingCanvas } from './ChargeRingCanvas';
+import { cardClaimCount, cardTargetCount, computeReadiness, isCardFulfilled } from '../lib/readiness';
 
-const MAX_KANBAN_CARDS = 12;
-const AVATAR_COLORS = ['#0ea5e9', '#16a34a', '#9333ea', '#ea580c', '#0d9488', '#d97706', '#2563eb'];
+const MAX_LOADOUT_ITEMS = 12;
+const AVATAR_PALETTE = ['#22A06B', '#D97706', '#2563EB', '#0D9488', '#C2410C', '#64748B'];
 
 interface Props {
   challenge: Challenge;
@@ -28,8 +25,13 @@ interface Props {
   onRequireAuth: () => void;
   onJoinSquad: () => Promise<void>;
   onToggleReadyUp: (nextReady: boolean) => Promise<void>;
-  onAdvanceCard: (card: KanbanCard, nextLane: KanbanLane) => Promise<void>;
-  onAddCard: (kind: CardKind, title: string, isRequired: boolean) => Promise<void>;
+  onToggleCardClaim: (card: KanbanCard) => Promise<void>;
+  onAddCard: (
+    kind: CardKind,
+    title: string,
+    targetCount: number,
+    assignSelf: boolean
+  ) => Promise<void>;
   onDeleteCard: (cardId: string) => Promise<void>;
   onProposeDate: (isoDate: string) => Promise<void>;
   onToggleDateVote: (proposal: DateProposal) => Promise<void>;
@@ -40,11 +42,11 @@ interface Props {
   onRunAgain: (challenge: Challenge) => void;
 }
 
-function formatDate(iso: string | null): string {
-  if (!iso) return 'Undated Open Beacon — Squad picks date';
+function formatShortDate(iso: string | null): string {
+  if (!iso) return 'Date TBC';
   try {
     const d = new Date(iso);
-    return d.toLocaleString(undefined, {
+    return d.toLocaleString('en-GB', {
       weekday: 'short',
       day: 'numeric',
       month: 'short',
@@ -56,12 +58,12 @@ function formatDate(iso: string | null): string {
   }
 }
 
-function avatarColor(name: string): string {
+function avatarTone(name: string): string {
   let hash = 0;
   for (let i = 0; i < name.length; i++) {
-    hash = (hash * 31 + name.charCodeAt(i)) % AVATAR_COLORS.length;
+    hash = (hash * 31 + name.charCodeAt(i)) % AVATAR_PALETTE.length;
   }
-  return AVATAR_COLORS[Math.abs(hash) % AVATAR_COLORS.length];
+  return AVATAR_PALETTE[Math.abs(hash) % AVATAR_PALETTE.length];
 }
 
 function initialsOf(name: string): string {
@@ -70,10 +72,44 @@ function initialsOf(name: string): string {
   return name.trim().slice(0, 2).toUpperCase() || 'IN';
 }
 
-function isWithin24Hours(iso: string | null): boolean {
-  if (!iso) return false;
-  const diff = new Date(iso).getTime() - Date.now();
-  return diff <= 24 * 60 * 60 * 1000 && diff >= -4 * 60 * 60 * 1000;
+function firstNameOf(name: string): string {
+  return name.trim().split(/\s+/)[0] || name;
+}
+
+interface RosterAvatar {
+  id: string;
+  name: string;
+  isReady: boolean;
+}
+
+function buildVisualSquad(squadMembers: SquadMember[], cards: KanbanCard[]): RosterAvatar[] {
+  const map: Record<string, RosterAvatar> = {};
+  const list: RosterAvatar[] = [];
+
+  for (let i = 0; i < squadMembers.length; i++) {
+    const m = squadMembers[i];
+    const key = m.display_name.trim().toLowerCase();
+    if (!map[key]) {
+      const entry = { id: m.user_id, name: m.display_name, isReady: m.is_ready_up };
+      map[key] = entry;
+      list.push(entry);
+    }
+  }
+
+  for (let i = 0; i < cards.length; i++) {
+    const claimants = cards[i].claimants || [];
+    for (let j = 0; j < claimants.length; j++) {
+      const cl = claimants[j];
+      const key = cl.display_name.trim().toLowerCase();
+      if (!map[key]) {
+        const entry = { id: cl.user_id, name: cl.display_name, isReady: true };
+        map[key] = entry;
+        list.push(entry);
+      }
+    }
+  }
+
+  return list;
 }
 
 export function WarRoomDrawer({
@@ -89,7 +125,7 @@ export function WarRoomDrawer({
   onRequireAuth,
   onJoinSquad,
   onToggleReadyUp,
-  onAdvanceCard,
+  onToggleCardClaim,
   onAddCard,
   onDeleteCard,
   onProposeDate,
@@ -100,12 +136,12 @@ export function WarRoomDrawer({
   onCompleteRaid,
   onRunAgain,
 }: Props) {
-  const [lane, setLane] = useState<KanbanLane>('needed');
-  const [tab, setTab] = useState<'warroom' | 'field'>(isOfflineCached ? 'field' : 'warroom');
-  const [showAddCard, setShowAddCard] = useState(false);
-  const [newCardKind, setNewCardKind] = useState<CardKind>('gear');
-  const [newCardTitle, setNewCardTitle] = useState('');
-  const [newCardRequired, setNewCardRequired] = useState(true);
+  const [tab, setTab] = useState<'loadout' | 'day'>(isOfflineCached ? 'day' : 'loadout');
+  const [showAddForm, setShowAddForm] = useState(false);
+  const [newKind, setNewKind] = useState<'role' | 'gear'>('role');
+  const [newTitle, setNewTitle] = useState('');
+  const [newTarget, setNewTarget] = useState(2);
+  const [assignSelf, setAssignSelf] = useState(true);
 
   const [newDateInput, setNewDateInput] = useState('');
   const [handshakeInput, setHandshakeInput] = useState('');
@@ -122,16 +158,14 @@ export function WarRoomDrawer({
       setHandshakeInput('');
       setLegacySummary('');
       setPhotoFile(null);
-      setShowAddCard(false);
-      setTab(isOfflineCached ? 'field' : 'warroom');
+      setShowAddForm(false);
+      setTab(isOfflineCached ? 'day' : 'loadout');
     },
     [challenge.id]
   );
 
   const readiness = computeReadiness(challenge, cards);
-  const laneCards = cards.filter(function (c) {
-    return c.lane === lane;
-  });
+  const visualSquad = buildVisualSquad(squadMembers, cards);
 
   const myMember = user
     ? squadMembers.find(function (m) {
@@ -139,14 +173,19 @@ export function WarRoomDrawer({
       }) || null
     : null;
 
-  const readyUpCount = squadMembers.filter(function (m) {
-    return m.is_ready_up;
-  }).length;
+  const myCards = user
+    ? cards.filter(function (c) {
+        return (c.claimants || []).some(function (cl) {
+          return cl.user_id === user.id;
+        });
+      })
+    : [];
 
+  const isInSquad = Boolean(myMember || myCards.length > 0);
+  const isReadyUp = Boolean(myMember && myMember.is_ready_up);
   const checkedInMembers = squadMembers.filter(function (m) {
     return Boolean(m.checked_in_at);
   });
-
   const verifiedMembers = squadMembers.filter(function (m) {
     return Boolean(m.verified_complete_at);
   });
@@ -155,8 +194,15 @@ export function WarRoomDrawer({
   const hasVerified = Boolean(myMember && myMember.verified_complete_at);
   const canEnshrineLegacy = verifiedMembers.length >= 2 || (soloDemoMode && (hasVerified || isCheckedIn));
   const isHost = Boolean(user && challenge.creator_id && user.id === challenge.creator_id);
-  const within24h = isWithin24Hours(challenge.starts_at);
-  const atCardCap = cards.length >= MAX_KANBAN_CARDS;
+  const atCardCap = cards.length >= MAX_LOADOUT_ITEMS;
+
+  // Separate Roles and Supplies cleanly so one person can clearly pick a Role AND/OR Supply
+  const roleCards = cards.filter(function (c) {
+    return c.kind === 'role';
+  });
+  const supplyCards = cards.filter(function (c) {
+    return c.kind !== 'role';
+  });
 
   const sortedProposals = proposals.slice().sort(function (a, b) {
     const diff = (b.voter_ids ? b.voter_ids.length : 0) - (a.voter_ids ? a.voter_ids.length : 0);
@@ -164,17 +210,12 @@ export function WarRoomDrawer({
     return a.proposed_start.localeCompare(b.proposed_start);
   });
 
-  function nextLaneFor(c: KanbanCard): KanbanLane {
-    if (c.lane === 'needed') return 'claimed';
-    if (c.lane === 'claimed') return 'ready';
-    return 'needed';
-  }
-
-  function actionLabelFor(c: KanbanCard): string {
-    if (c.lane === 'needed') return 'Claim';
-    if (c.lane === 'claimed') return 'Mark Ready';
-    return 'Release';
-  }
+  // Build 5-node (or N-node capped at 5) stepped readiness track matching Option 3
+  const stepCount = Math.min(5, Math.max(3, readiness.totalSteps));
+  const filledNodeCount =
+    readiness.totalSteps > 0
+      ? Math.round((readiness.filledSteps / readiness.totalSteps) * stepCount)
+      : 0;
 
   async function runAction(fn: () => Promise<void>, successMsg?: string) {
     if (!user) {
@@ -187,33 +228,32 @@ export function WarRoomDrawer({
       await fn();
       if (successMsg) setFeedback(successMsg);
     } catch (err) {
-      setFeedback(err instanceof Error ? err.message : 'Action failed.');
+      setFeedback(err instanceof Error ? err.message : 'Something went wrong.');
     } finally {
       setBusy(false);
     }
   }
 
-  async function handleAddCardSubmit(e: Event) {
+  async function handleAddSubmit(e: Event) {
     e.preventDefault();
     if (!user) {
       onRequireAuth();
       return;
     }
-    const trimmed = newCardTitle.trim();
+    const trimmed = newTitle.trim();
     if (trimmed.length < 2) {
-      setFeedback('Enter a short card title (2–60 chars).');
+      setFeedback('Enter a short role or material name.');
       return;
     }
     if (atCardCap) {
-      setFeedback('12-card soft cap reached — keep plans nimble for IRL action!');
+      setFeedback('Loadout is full (12 items max) — keep plans simple.');
       return;
     }
     await runAction(async function () {
-      await onAddCard(newCardKind, trimmed, newCardRequired);
-      setNewCardTitle('');
-      setShowAddCard(false);
-      setLane('needed');
-    }, 'Added card to War-Room!');
+      await onAddCard(newKind, trimmed, newTarget, assignSelf);
+      setNewTitle('');
+      setShowAddForm(false);
+    }, assignSelf ? 'Added & signed you up!' : 'Added to Loadout.');
   }
 
   async function handleAddProposal(e: Event) {
@@ -223,7 +263,7 @@ export function WarRoomDrawer({
       const iso = new Date(newDateInput).toISOString();
       await onProposeDate(iso);
       setNewDateInput('');
-    }, 'Date slot suggested! Squad can now vote.');
+    }, 'Time suggested for the squad.');
   }
 
   async function handleHandshakeSubmit(e: Event) {
@@ -233,15 +273,10 @@ export function WarRoomDrawer({
       return;
     }
     if (handshakeInput.trim().toUpperCase() !== challenge.handshake_code.toUpperCase()) {
-      setFeedback(
-        'Code did not match. Ask the host on site (demo code: ' + challenge.handshake_code + ').'
-      );
+      setFeedback('Code did not match (code: ' + challenge.handshake_code + ').');
       return;
     }
-    await runAction(
-      onCheckIn,
-      'Squad Handshake recorded! Phones in pockets — enjoy the IRL raid.'
-    );
+    await runAction(onCheckIn, 'Checked in! Enjoy the raid.');
   }
 
   async function handleCompleteSubmit(e: Event) {
@@ -251,468 +286,492 @@ export function WarRoomDrawer({
       return;
     }
     if (!canEnshrineLegacy) {
-      setFeedback(
-        'Need 2+ squad members to verify completion (or toggle Solo Test Mode below to test alone).'
-      );
+      setFeedback('Need 2+ squad members to confirm (or enable Solo Test below).');
       return;
     }
     if (!legacySummary.trim()) {
-      setFeedback('Add a short sentence describing what your squad achieved.');
+      setFeedback('Write a short line on what your squad achieved.');
       return;
     }
     await runAction(async function () {
       await onCompleteRaid(legacySummary.trim(), photoFile);
-      setTab('warroom');
-    }, 'Raid Legacy enshrined permanently on the map!');
+      setTab('loadout');
+    }, 'Raid Legacy saved on the map!');
   }
 
-  return (
-    <section class="drawer" aria-label="Challenge War-Room">
-      <div class="drawer-header">
-        <ChargeRingCanvas score={readiness.score} status={challenge.status} />
-        <div class="drawer-title-wrap">
-          <div class="status-row">
-            <span class={'pill status-' + challenge.status}>
-              {challenge.status === 'completed_legacy'
-                ? 'Raid Legacy'
-                : challenge.status === 'open_undated'
-                  ? 'Open Beacon (Undated)'
-                  : readiness.isGreenLight
-                    ? 'Green Light — Ready'
-                    : 'Scheduled Raid'}
-            </span>
-            {isOfflineCached && <span class="pill status-offline">Offline Cache</span>}
+  function renderLoadoutRow(c: KanbanCard) {
+    const claimants = c.claimants || [];
+    const count = cardClaimCount(c);
+    const target = cardTargetCount(c);
+    const fulfilled = isCardFulfilled(c);
+    const partial = count > 0 && !fulfilled;
+    const isMine = Boolean(
+      user &&
+        claimants.some(function (cl) {
+          return cl.user_id === user.id;
+        })
+    );
+    const isRole = c.kind === 'role';
+
+    const namesText =
+      claimants.length > 0
+        ? claimants
+            .map(function (cl) {
+              return user && cl.user_id === user.id ? 'You' : firstNameOf(cl.display_name);
+            })
+            .join(', ')
+        : isRole
+          ? 'Open role'
+          : 'Needed';
+
+    const slotLabel = target > 1 ? count + '/' + target : count > 1 ? count + ' bringing' : '';
+
+    const btnLabel = isMine
+      ? isRole
+        ? 'Joined'
+        : 'Bringing'
+      : isRole
+        ? '+ Join'
+        : count > 0
+          ? '+ Bring'
+          : 'Bring';
+
+    return (
+      <div class="loadout-row" key={c.id}>
+        <button
+          type="button"
+          class={
+            'check-orb' +
+            (fulfilled ? ' is-done' : partial ? ' is-partial' : '') +
+            (isMine ? ' is-mine' : '')
+          }
+          disabled={busy}
+          aria-label={(isMine ? 'Remove yourself from ' : 'Claim ') + c.title}
+          onClick={function () {
+            runAction(function () {
+              return onToggleCardClaim(c);
+            });
+          }}
+        >
+          {fulfilled || isMine ? (
+            <svg viewBox="0 0 16 16" width="13" height="13" aria-hidden="true">
+              <path
+                d="M3.2 8.4l3 3 6.6-6.8"
+                fill="none"
+                stroke="#FAF7F0"
+                stroke-width="2.4"
+                stroke-linecap="round"
+                stroke-linejoin="round"
+              />
+            </svg>
+          ) : partial ? (
+            <span class="orb-dot" />
+          ) : null}
+        </button>
+
+        <div class="loadout-info">
+          <div class="loadout-title-line">
+            <span class="loadout-title">{c.title}</span>
+            {slotLabel && <span class="loadout-count">{slotLabel}</span>}
           </div>
-          <h2>{challenge.title}</h2>
-          <p class="muted small no-margin">{challenge.place_label}</p>
+          <div class={'loadout-sub' + (isMine ? ' mine-sub' : '')}>{namesText}</div>
         </div>
-        <button type="button" class="icon-btn" onClick={onClose} aria-label="Close drawer">
-          X
+
+        <div class="loadout-actions">
+          <button
+            type="button"
+            class={'btn-pill-action' + (isMine ? ' active' : '')}
+            disabled={busy}
+            onClick={function () {
+              runAction(function () {
+                return onToggleCardClaim(c);
+              });
+            }}
+          >
+            {btnLabel}
+          </button>
+          {isHost && (
+            <button
+              type="button"
+              class="btn-row-remove"
+              disabled={busy}
+              aria-label={'Remove ' + c.title}
+              onClick={function () {
+                runAction(function () {
+                  return onDeleteCard(c.id);
+                });
+              }}
+            >
+              ×
+            </button>
+          )}
+        </div>
+      </div>
+    );
+  }
+
+  const squadNamesSummary =
+    visualSquad.length === 0
+      ? 'Be the first to join this squad'
+      : visualSquad
+          .slice(0, 3)
+          .map(function (m) {
+            return firstNameOf(m.name);
+          })
+          .join(', ') +
+        (visualSquad.length > 3
+          ? ' +' + (visualSquad.length - 3) + ' more'
+          : ' · open spots');
+
+  return (
+    <section class="drawer" aria-label="Challenge details">
+      <div class="sheet-top-bar">
+        <span class="sheet-handle" aria-hidden="true" />
+        <button type="button" class="sheet-close" onClick={onClose} aria-label="Close">
+          ×
         </button>
       </div>
 
-      {/* Live Squad Roster Bar (Issue #5) */}
-      <div class="roster-bar" aria-label="Squad Roster">
-        <div class="roster-header">
-          <strong class="small">Squad ({squadMembers.length})</strong>
-          {challenge.status !== 'completed_legacy' && !myMember && (
-            <button
-              type="button"
-              class="btn-xs"
-              disabled={busy}
-              onClick={function () {
-                runAction(onJoinSquad, 'Joined the squad!');
-              }}
-            >
-              + Join Squad
-            </button>
-          )}
-        </div>
-        <div class="roster-chips">
-          {squadMembers.length === 0 ? (
-            <span class="small muted">Be the first neighbour to join this squad!</span>
-          ) : (
-            squadMembers.map(function (m) {
-              return (
-                <span
-                  class={'roster-chip' + (m.is_ready_up ? ' is-ready' : '')}
-                  key={m.user_id}
-                  title={m.display_name}
-                >
-                  <span class="avatar-dot" style={{ backgroundColor: avatarColor(m.display_name) }}>
-                    {initialsOf(m.display_name)}
-                  </span>
-                  <span class="roster-name">{m.display_name}</span>
-                  {m.verified_complete_at ? (
-                    <span class="badge-mini badge-gold">Done</span>
-                  ) : m.checked_in_at ? (
-                    <span class="badge-mini badge-blue">IRL</span>
-                  ) : m.is_ready_up ? (
-                    <span class="badge-mini badge-green">Ready</span>
-                  ) : null}
-                </span>
-              );
-            })
-          )}
-        </div>
-      </div>
+      <div class="drawer-scroll">
+        {/* Centered Editorial-Game Header (Option 3) */}
+        <header class="sheet-header">
+          <h2>{challenge.title}</h2>
+          <p class="sheet-meta">
+            {challenge.place_label} · {formatShortDate(challenge.starts_at)}
+          </p>
+        </header>
 
-      {/* Fortnite-Style 24h Ready-Up Lobby Toggle (Issue #5) */}
-      {challenge.status !== 'completed_legacy' && (
-        <div class={'readyup-bar' + (myMember && myMember.is_ready_up ? ' readyup-active' : '')}>
-          <div class="readyup-info">
-            <strong>
-              {within24h ? '24h Ready-Up Lobby Active!' : 'Squad Ready-Up Check'}
-            </strong>
-            <span class="small muted">
-              {readyUpCount} / {Math.max(1, squadMembers.length)} neighbours locked in
-            </span>
-          </div>
-          <button
-            type="button"
-            class={'btn-readyup' + (myMember && myMember.is_ready_up ? ' active' : '')}
-            disabled={busy}
-            onClick={function () {
-              const nextState = !(myMember && myMember.is_ready_up);
-              runAction(
-                function () {
-                  return onToggleReadyUp(nextState);
-                },
-                nextState ? 'You are READY UP for the raid!' : 'Ready-Up toggled off.'
-              );
-            }}
-          >
-            {myMember && myMember.is_ready_up ? 'READY!' : 'READY UP'}
-          </button>
-        </div>
-      )}
-
-      <div class="step-chips">
-        {challenge.nhs_steps.map(function (stepId) {
-          const info = NHS_FIVE_STEPS.find(function (s) {
-            return s.id === stepId;
-          });
-          if (!info) return null;
-          return (
-            <span class="step-chip" style={{ borderColor: info.color, color: info.color }} key={stepId}>
-              {info.shortLabel}
-            </span>
-          );
-        })}
-      </div>
-
-      <p class="goal-text">{challenge.goal}</p>
-
-      <div class="meta-strip">
-        <strong>When:</strong> {formatDate(challenge.starts_at)} ({challenge.duration_mins} min)
-      </div>
-
-      {challenge.backup_plan && (
-        <div class="meta-strip">
-          <strong>Backup Plan:</strong> {challenge.backup_plan}
-        </div>
-      )}
-
-      {challenge.status === 'completed_legacy' ? (
-        <div class="legacy-box">
-          <h3>Raid Legacy Story</h3>
-          <p class="no-margin">{challenge.legacy_summary || 'Completed together by local neighbours!'}</p>
-          {challenge.completed_at && (
-            <p class="small muted" style={{ margin: '6px 0' }}>
-              Completed {formatDate(challenge.completed_at)}
-            </p>
-          )}
-          {challenge.legacy_photo_url && (
-            <div>
-              <img
-                src={challenge.legacy_photo_url}
-                alt="Raid Legacy snapshot"
-                class="legacy-photo clickable"
-                onClick={function () { setLightboxOpen(true); }}
-              />
-              <span class="small muted">Tap photo to enlarge</span>
-            </div>
-          )}
-          <button
-            type="button"
-            class="btn-primary full-width"
-            style={{ marginTop: '10px' }}
-            onClick={function () { onRunAgain(challenge); }}
-          >
-            Run It Again (Clone Loadout)
-          </button>
-        </div>
-      ) : (
-        <div>
-          {readiness.synergies.length > 0 && (
-            <div class="synergy-bar">
-              {readiness.synergies.map(function (syn) {
+        {/* Stepped Emerald Readiness Track */}
+        {challenge.status !== 'completed_legacy' && (
+          <div class="readiness-block" aria-label={readiness.filledSteps + ' of ' + readiness.totalSteps + ' ready'}>
+            <div class="step-track">
+              {Array.from({ length: stepCount }).map(function (_item, idx) {
+                const filled = idx < filledNodeCount;
                 return (
-                  <span class="synergy-pill" key={syn}>
-                    + {syn}
-                  </span>
+                  <div class="step-node-wrap" key={idx}>
+                    {idx > 0 && <span class={'step-line' + (filled ? ' filled' : '')} />}
+                    <span class={'step-dot' + (filled ? ' filled' : '')} />
+                  </div>
                 );
               })}
             </div>
-          )}
+            <div class="readiness-caption">
+              {readiness.filledSteps} of {readiness.totalSteps} ready
+              {isOfflineCached ? ' · Offline' : ''}
+            </div>
+          </div>
+        )}
 
-          <div class="mode-tabs">
+        {/* Overlapping Squad Avatars */}
+        <div class="squad-cluster">
+          <div class="avatar-stack">
+            {visualSquad.slice(0, 4).map(function (m) {
+              return (
+                <span
+                  class="stack-avatar"
+                  style={{ backgroundColor: avatarTone(m.name) }}
+                  key={m.id + m.name}
+                  title={m.name}
+                >
+                  {initialsOf(m.name)}
+                </span>
+              );
+            })}
+            {challenge.status !== 'completed_legacy' && (
+              <button
+                type="button"
+                class="stack-avatar stack-open"
+                aria-label="Join squad"
+                disabled={busy}
+                onClick={function () {
+                  if (!isInSquad) {
+                    runAction(onJoinSquad, 'Joined the squad!');
+                  } else {
+                    setShowAddForm(true);
+                  }
+                }}
+              >
+                +
+              </button>
+            )}
+          </div>
+          <div class="squad-caption">{squadNamesSummary}</div>
+        </div>
+
+        {challenge.status === 'completed_legacy' ? (
+          <div class="legacy-paper">
+          <p class="legacy-story">
+            {challenge.legacy_summary || 'Completed together by local neighbours.'}
+          </p>
+          {challenge.legacy_photo_url && (
+            <img
+              src={challenge.legacy_photo_url}
+              alt="Raid Legacy snapshot"
+              class="legacy-photo clickable"
+              onClick={function () {
+                setLightboxOpen(true);
+              }}
+            />
+          )}
+          <button
+            type="button"
+            class="btn-tactile full-width"
+            onClick={function () {
+              onRunAgain(challenge);
+            }}
+          >
+            Run It Again
+          </button>
+        </div>
+      ) : (
+        <div class="sheet-body">
+          {/* Quiet 2-Tab Pill Switcher */}
+          <div class="paper-tabs" role="tablist">
             <button
               type="button"
-              class={'mode-tab' + (tab === 'warroom' ? ' active' : '')}
-              onClick={function () { setTab('warroom'); }}
+              role="tab"
+              aria-selected={tab === 'loadout'}
+              class={'paper-tab' + (tab === 'loadout' ? ' active' : '')}
+              onClick={function () {
+                setTab('loadout');
+              }}
             >
-              Kanban War-Room
+              Loadout
             </button>
             <button
               type="button"
-              class={'mode-tab' + (tab === 'field' ? ' active' : '')}
-              onClick={function () { setTab('field'); }}
+              role="tab"
+              aria-selected={tab === 'day'}
+              class={'paper-tab' + (tab === 'day' ? ' active' : '')}
+              onClick={function () {
+                setTab('day');
+              }}
             >
-              IRL Field Plan
+              On the Day
             </button>
           </div>
 
-          {feedback && <div class="notice">{feedback}</div>}
+          {feedback && <div class="paper-notice">{feedback}</div>}
 
-          {tab === 'warroom' ? (
-            <div>
+          {tab === 'loadout' ? (
+            <div class="loadout-panel">
               {challenge.status === 'open_undated' && (
-                <div class="undated-box">
-                  <h3>Squad Date Voting (Undated Beacon)</h3>
-                  <p class="small muted no-margin">
-                    Vote on slots that work for you, or suggest a new time. Once a squad agrees, lock the winning date!
-                  </p>
-                  {sortedProposals.length === 0 ? (
-                    <p class="small muted" style={{ margin: '6px 0' }}>
-                      No dates proposed yet — suggest the first slot below.
-                    </p>
-                  ) : (
-                    sortedProposals.map(function (p, idx) {
-                      const voters = Array.isArray(p.voter_ids) ? p.voter_ids : [];
-                      const voted = Boolean(user && voters.indexOf(user.id) !== -1);
-                      return (
-                        <div class="proposal-row" key={p.id}>
-                          <div class="proposal-main">
-                            <strong>{formatDate(p.proposed_start)}</strong>
-                            <span class="small muted">
-                              by {p.proposed_by_name}
-                              {idx === 0 && voters.length > 0 ? ' • Top Pick' : ''}
-                            </span>
-                          </div>
-                          <div class="proposal-actions">
-                            <button
-                              type="button"
-                              class={'btn-vote' + (voted ? ' voted' : '')}
-                              disabled={busy}
-                              onClick={function () {
-                                runAction(function () {
-                                  return onToggleDateVote(p);
-                                });
-                              }}
-                              aria-label="Vote for date"
-                            >
-                              {voted ? 'Voted' : 'Vote'} ({voters.length})
-                            </button>
-                            <button
-                              type="button"
-                              class="btn-sm"
-                              disabled={busy}
-                              onClick={function () {
-                                runAction(
-                                  function () {
-                                    return onLockDate(p.proposed_start);
-                                  },
-                                  'Date locked! Beacon is now an Active Scheduled Raid.'
-                                );
-                              }}
-                            >
-                              Lock
-                            </button>
-                          </div>
+                <div class="date-vote-strip">
+                  <div class="group-label">Pick a Date</div>
+                  {sortedProposals.map(function (p) {
+                    const voters = Array.isArray(p.voter_ids) ? p.voter_ids : [];
+                    const voted = Boolean(user && voters.indexOf(user.id) !== -1);
+                    return (
+                      <div class="date-row" key={p.id}>
+                        <span class="date-label">{formatShortDate(p.proposed_start)}</span>
+                        <div class="date-btns">
+                          <button
+                            type="button"
+                            class={'btn-pill-action' + (voted ? ' active' : '')}
+                            disabled={busy}
+                            onClick={function () {
+                              runAction(function () {
+                                return onToggleDateVote(p);
+                              });
+                            }}
+                          >
+                            {voters.length} {voted ? '✓' : '+'}
+                          </button>
+                          <button
+                            type="button"
+                            class="btn-pill-subtle"
+                            disabled={busy}
+                            onClick={function () {
+                              runAction(function () {
+                                return onLockDate(p.proposed_start);
+                              }, 'Date locked!');
+                            }}
+                          >
+                            Lock
+                          </button>
                         </div>
-                      );
-                    })
-                  )}
-                  <form class="inline-form" onSubmit={handleAddProposal}>
+                      </div>
+                    );
+                  })}
+                  <form class="inline-paper-form" onSubmit={handleAddProposal}>
                     <input
                       type="datetime-local"
                       value={newDateInput}
-                      onInput={function (e) { setNewDateInput((e.target as HTMLInputElement).value); }}
-                      aria-label="Propose raid date and time"
+                      onInput={function (e) {
+                        setNewDateInput((e.target as HTMLInputElement).value);
+                      }}
+                      aria-label="Suggest date and time"
                     />
-                    <button type="submit" class="btn-sm" disabled={busy || !newDateInput}>
+                    <button type="submit" class="btn-pill-action" disabled={busy || !newDateInput}>
                       Suggest
                     </button>
                   </form>
                 </div>
               )}
 
-              {/* Kanban Lane Tabs + Add Card Trigger (FR-06) */}
-              <div class="lane-header-row">
-                <span class="small muted">
-                  Loadout: <strong>{cards.length} / {MAX_KANBAN_CARDS}</strong> cards
-                </span>
+              {loading ? (
+                <p class="muted-center">Loading loadout...</p>
+              ) : (
+                <div>
+                  {roleCards.length > 0 && (
+                    <div class="loadout-group">
+                      <div class="group-label">Roles</div>
+                      {roleCards.map(renderLoadoutRow)}
+                    </div>
+                  )}
+
+                  {supplyCards.length > 0 && (
+                    <div class="loadout-group">
+                      <div class="group-label">Supplies</div>
+                      {supplyCards.map(renderLoadoutRow)}
+                    </div>
+                  )}
+
+                  {cards.length === 0 && (
+                    <p class="muted-center">Add the first role or supply below.</p>
+                  )}
+                </div>
+              )}
+
+              {/* Compact inline composer to add yourself in a Role or Supply */}
+              {!showAddForm ? (
                 <button
                   type="button"
-                  class="btn-xs"
-                  disabled={atCardCap && !showAddCard}
-                  onClick={function () { setShowAddCard(!showAddCard); }}
+                  class="btn-add-ghost"
+                  disabled={atCardCap}
+                  onClick={function () {
+                    setShowAddForm(true);
+                  }}
                 >
-                  {showAddCard ? 'Cancel' : atCardCap ? 'Cap Reached (12)' : '+ Add Card'}
+                  {atCardCap ? 'Loadout full (12 max)' : '+ Add role or supply'}
                 </button>
-              </div>
-
-              {showAddCard && (
-                <form class="add-card-box" onSubmit={handleAddCardSubmit}>
-                  <div class="add-card-row">
-                    <select
-                      value={newCardKind}
-                      onChange={function (e) {
-                        setNewCardKind((e.target as HTMLSelectElement).value as CardKind);
+              ) : (
+                <form class="add-composer" onSubmit={handleAddSubmit}>
+                  <div class="composer-type-row">
+                    <button
+                      type="button"
+                      class={'type-chip' + (newKind === 'role' ? ' active' : '')}
+                      onClick={function () {
+                        setNewKind('role');
+                        setNewTarget(2);
                       }}
-                      aria-label="Card category"
                     >
-                      <option value="role">Role</option>
-                      <option value="gear">Gear</option>
-                      <option value="prep">Prep</option>
-                    </select>
-                    <input
-                      type="text"
-                      maxLength={60}
-                      placeholder="Short task or item (max 60 chars)"
-                      value={newCardTitle}
-                      onInput={function (e) {
-                        setNewCardTitle((e.target as HTMLInputElement).value);
+                      Role
+                    </button>
+                    <button
+                      type="button"
+                      class={'type-chip' + (newKind === 'gear' ? ' active' : '')}
+                      onClick={function () {
+                        setNewKind('gear');
+                        setNewTarget(1);
                       }}
-                      required
-                    />
+                    >
+                      Supply / Material
+                    </button>
                   </div>
-                  <div class="add-card-footer">
-                    <label class="checkbox-inline">
+
+                  <input
+                    type="text"
+                    class="paper-input"
+                    maxLength={60}
+                    placeholder={
+                      newKind === 'role'
+                        ? 'e.g. Litter Picker, Route Spotter'
+                        : 'e.g. Flask of Tea, Spare Gloves'
+                    }
+                    value={newTitle}
+                    onInput={function (e) {
+                      setNewTitle((e.target as HTMLInputElement).value);
+                    }}
+                    required
+                  />
+
+                  <div class="composer-opts">
+                    {newKind === 'role' && (
+                      <label class="slots-stepper">
+                        <span>Spots</span>
+                        <select
+                          value={newTarget}
+                          onChange={function (e) {
+                            setNewTarget(Number((e.target as HTMLSelectElement).value));
+                          }}
+                        >
+                          <option value={1}>1</option>
+                          <option value={2}>2</option>
+                          <option value={3}>3</option>
+                          <option value={4}>4</option>
+                          <option value={6}>6</option>
+                        </select>
+                      </label>
+                    )}
+
+                    <label class="self-check">
                       <input
                         type="checkbox"
-                        checked={newCardRequired}
+                        checked={assignSelf}
                         onChange={function (e) {
-                          setNewCardRequired((e.target as HTMLInputElement).checked);
+                          setAssignSelf((e.target as HTMLInputElement).checked);
                         }}
                       />
-                      <span>Required for Green Light ({newCardTitle.length}/60)</span>
+                      <span>{newKind === 'role' ? 'Add me' : "I'll bring it"}</span>
                     </label>
-                    <button type="submit" class="btn-sm" disabled={busy || newCardTitle.trim().length < 2}>
+                  </div>
+
+                  <div class="composer-btns">
+                    <button
+                      type="button"
+                      class="btn-pill-subtle"
+                      onClick={function () {
+                        setShowAddForm(false);
+                      }}
+                    >
+                      Cancel
+                    </button>
+                    <button
+                      type="submit"
+                      class="btn-pill-action active"
+                      disabled={busy || newTitle.trim().length < 2}
+                    >
                       Add
                     </button>
                   </div>
                 </form>
               )}
-
-              <div class="lane-tabs" role="tablist">
-                <button
-                  type="button"
-                  class={'lane-tab' + (lane === 'needed' ? ' active' : '')}
-                  onClick={function () { setLane('needed'); }}
-                >
-                  Needed ({readiness.neededCount})
-                </button>
-                <button
-                  type="button"
-                  class={'lane-tab' + (lane === 'claimed' ? ' active' : '')}
-                  onClick={function () { setLane('claimed'); }}
-                >
-                  Claimed ({readiness.claimedCount})
-                </button>
-                <button
-                  type="button"
-                  class={'lane-tab' + (lane === 'ready' ? ' active' : '')}
-                  onClick={function () { setLane('ready'); }}
-                >
-                  Ready ({readiness.readyCount})
-                </button>
-              </div>
-
-              {loading ? (
-                <p class="muted small">Loading squad loadout...</p>
-              ) : laneCards.length === 0 ? (
-                <p class="muted small empty-lane">No cards in this lane yet.</p>
-              ) : (
-                <div class="card-list">
-                  {laneCards.map(function (c) {
-                    return (
-                      <div class="k-card" key={c.id}>
-                        <div class="k-card-main">
-                          <div class="k-card-tags">
-                            <span class={'kind-tag kind-' + c.kind}>{c.kind}</span>
-                            {!c.is_required && <span class="opt-tag">Optional</span>}
-                          </div>
-                          <div class="k-card-title">{c.title}</div>
-                          {c.claimed_by_name && (
-                            <div class="small muted">Claimed by {c.claimed_by_name}</div>
-                          )}
-                        </div>
-                        <div class="k-card-btns">
-                          <button
-                            type="button"
-                            class="btn-claim"
-                            disabled={busy}
-                            onClick={function () {
-                              runAction(function () {
-                                return onAdvanceCard(c, nextLaneFor(c));
-                              });
-                            }}
-                          >
-                            {actionLabelFor(c)}
-                          </button>
-                          {isHost && (
-                            <button
-                              type="button"
-                              class="btn-del"
-                              disabled={busy}
-                              title="Remove card"
-                              aria-label="Remove card"
-                              onClick={function () {
-                                runAction(function () {
-                                  return onDeleteCard(c.id);
-                                }, 'Card removed.');
-                              }}
-                            >
-                              ×
-                            </button>
-                          )}
-                        </div>
-                      </div>
-                    );
-                  })}
-                </div>
-              )}
             </div>
           ) : (
-            <div class="field-box">
-              {isOfflineCached && (
-                <div class="notice offline-notice">
-                  <strong>Offline Field Plan Active</strong>
-                  {cachedAt ? ' (saved ' + formatDate(cachedAt) + ')' : ''} — all meeting details &
-                  checklist stay readable outdoors without signal.
-                </div>
-              )}
+            /* On the Day Tab (Eyes-Up Field Card) */
+            <div class="day-panel">
+              {challenge.goal && <p class="day-goal">{challenge.goal}</p>}
 
-              <h3>Eyes-Up Field Card & On-Site Check-In</h3>
-              <div class="field-summary">
-                <div>
-                  <strong>Spot:</strong> {challenge.place_label}
+              <div class="day-facts">
+                <div class="day-fact-row">
+                  <span class="fact-key">Meet</span>
+                  <span class="fact-val">{challenge.place_label}</span>
                 </div>
-                <div>
-                  <strong>Host Handshake Code:</strong>{' '}
-                  <code class="handshake-pill">{challenge.handshake_code}</code>
+                {challenge.backup_plan && (
+                  <div class="day-fact-row">
+                    <span class="fact-key">Backup</span>
+                    <span class="fact-val">{challenge.backup_plan}</span>
+                  </div>
+                )}
+                <div class="day-fact-row">
+                  <span class="fact-key">Code</span>
+                  <code class="handshake-code">{challenge.handshake_code}</code>
                 </div>
-                <div>
-                  <strong>Checked In On Site:</strong> {checkedInMembers.length} neighbour
-                  {checkedInMembers.length === 1 ? '' : 's'}
+                <div class="day-fact-row">
+                  <span class="fact-key">On site</span>
+                  <span class="fact-val">{checkedInMembers.length} checked in</span>
                 </div>
               </div>
 
-              {/* Compact Offline-Safe Checklist Recap */}
-              {cards.length > 0 && (
-                <div class="field-checklist">
-                  <strong class="small">Ready & Claimed Checklist:</strong>
-                  <ul>
-                    {cards.map(function (c) {
-                      return (
-                        <li key={c.id} class={c.lane === 'ready' ? 'done-item' : ''}>
-                          [{c.lane === 'ready' ? 'OK' : c.lane === 'claimed' ? 'CLM' : 'TODO'}]{' '}
-                          {c.title}
-                          {c.claimed_by_name ? ' — ' + c.claimed_by_name : ''}
-                        </li>
-                      );
-                    })}
-                  </ul>
-                </div>
+              {isOfflineCached && cachedAt && (
+                <div class="paper-notice">Saved offline ({formatShortDate(cachedAt)})</div>
               )}
 
-              {/* Step 1: On-Site Handshake Check-In */}
               {!isCheckedIn ? (
-                <div class="step-block">
-                  <strong class="small">Step 1 — IRL Handshake Check-In</strong>
-                  <form class="inline-form" onSubmit={handleHandshakeSubmit}>
+                <div class="day-section">
+                  <div class="group-label">Check In On Site</div>
+                  <form class="inline-paper-form" onSubmit={handleHandshakeSubmit}>
                     <input
                       type="text"
                       maxLength={4}
@@ -722,18 +781,17 @@ export function WarRoomDrawer({
                         setHandshakeInput((e.target as HTMLInputElement).value);
                       }}
                     />
-                    <button type="submit" class="btn-primary" disabled={busy}>
+                    <button type="submit" class="btn-pill-action active" disabled={busy}>
                       Check In
                     </button>
                   </form>
                   {isHost && (
                     <button
                       type="button"
-                      class="btn-secondary full-width"
-                      style={{ marginTop: '6px' }}
+                      class="btn-add-ghost"
                       disabled={busy}
                       onClick={function () {
-                        runAction(onCheckIn, 'Host checked in on site!');
+                        runAction(onCheckIn, 'Host checked in!');
                       }}
                     >
                       1-Tap Host Check-In ({challenge.handshake_code})
@@ -741,98 +799,63 @@ export function WarRoomDrawer({
                   )}
                 </div>
               ) : (
-                <div class="step-block">
-                  <div class="notice">
-                    Checked in on site! Stay phone-down until the raid wraps up, then verify
-                    completion together.
-                  </div>
+                <div class="day-section">
+                  <div class="paper-notice">Checked in — phones away until you wrap up!</div>
 
-                  {/* Step 2: Mutual 2+ Completion Verification (Issue #6) */}
-                  <div class="verify-box">
-                    <div class="verify-head">
-                      <strong>
-                        Step 2 — Mutual Verification ({verifiedMembers.length} / 2 Squad)
-                      </strong>
-                    </div>
-                    {verifiedMembers.length > 0 && (
-                      <p class="small muted no-margin">
-                        Verified by:{' '}
-                        {verifiedMembers
-                          .map(function (m) {
-                            return m.display_name;
-                          })
-                          .join(', ')}
-                      </p>
-                    )}
-                    {!hasVerified ? (
-                      <button
-                        type="button"
-                        class="btn-secondary full-width"
-                        style={{ marginTop: '6px' }}
-                        disabled={busy}
-                        onClick={function () {
-                          runAction(
-                            onVerifyComplete,
-                            'Your completion vote is recorded! Need 2+ squad members to plant the Raid Legacy.'
-                          );
-                        }}
-                      >
-                        Confirm We Finished Together
-                      </button>
-                    ) : (
-                      <p class="small" style={{ color: '#166534', margin: '6px 0 0' }}>
-                        You verified completion!
-                        {verifiedMembers.length < 2
-                          ? ' Waiting for 1 more neighbour (or enable Solo Test Mode below).'
-                          : ' 2+ squad members verified — ready to plant Raid Legacy!'}
-                      </p>
-                    )}
+                  <div class="group-label">Wrap Up ({verifiedMembers.length}/2 verified)</div>
+                  {!hasVerified ? (
+                    <button
+                      type="button"
+                      class="btn-pill-action full-width"
+                      disabled={busy}
+                      onClick={function () {
+                        runAction(onVerifyComplete, 'Completion confirmed!');
+                      }}
+                    >
+                      Confirm We Finished
+                    </button>
+                  ) : (
+                    <p class="loadout-sub mine-sub">You confirmed completion.</p>
+                  )}
 
-                    <label class="checkbox-row solo-toggle">
-                      <input
-                        type="checkbox"
-                        checked={soloDemoMode}
-                        onChange={function (e) {
-                          setSoloDemoMode((e.target as HTMLInputElement).checked);
-                        }}
-                      />
-                      <span>Solo Test Mode (allow 1-player completion for testing)</span>
-                    </label>
-                  </div>
+                  <label class="self-check" style={{ marginTop: '8px' }}>
+                    <input
+                      type="checkbox"
+                      checked={soloDemoMode}
+                      onChange={function (e) {
+                        setSoloDemoMode((e.target as HTMLInputElement).checked);
+                      }}
+                    />
+                    <span>Solo test mode</span>
+                  </label>
 
-                  {/* Step 3: Enshrine Raid Legacy */}
-                  <form class="stack-form" onSubmit={handleCompleteSubmit}>
-                    <label class="field-label">
-                      Step 3 — What did your squad achieve? (Saved as permanent Raid Legacy)
-                      <textarea
-                        rows={3}
-                        maxLength={280}
-                        placeholder="e.g. 5 neighbours fixed 4 bikes and shared hot tea by the bandstand!"
-                        value={legacySummary}
-                        onInput={function (e) {
-                          setLegacySummary((e.target as HTMLTextAreaElement).value);
-                        }}
-                      />
-                    </label>
-                    <label class="field-label">
-                      Optional snapshot (auto-compressed &lt;90 KB JPEG)
-                      <input
-                        type="file"
-                        accept="image/*"
-                        onChange={function (e) {
-                          const files = (e.target as HTMLInputElement).files;
-                          setPhotoFile(files && files[0] ? files[0] : null);
-                        }}
-                      />
-                    </label>
+                  <form class="stack-form" style={{ marginTop: '10px' }} onSubmit={handleCompleteSubmit}>
+                    <textarea
+                      class="paper-input"
+                      rows={2}
+                      maxLength={280}
+                      placeholder="What did your squad achieve?"
+                      value={legacySummary}
+                      onInput={function (e) {
+                        setLegacySummary((e.target as HTMLTextAreaElement).value);
+                      }}
+                    />
+                    <input
+                      type="file"
+                      accept="image/*"
+                      onChange={function (e) {
+                        const files = (e.target as HTMLInputElement).files;
+                        setPhotoFile(files && files[0] ? files[0] : null);
+                      }}
+                    />
                     <button
                       type="submit"
-                      class="btn-primary full-width"
+                      class="btn-tactile full-width"
                       disabled={busy || !canEnshrineLegacy}
                     >
                       {canEnshrineLegacy
-                        ? 'Complete Raid & Plant Legacy Pin'
-                        : 'Waiting for 2+ Verifications (' + verifiedMembers.length + '/2)'}
+                        ? 'Save Raid Legacy'
+                        : 'Waiting for 2+ (' + verifiedMembers.length + '/2)'}
                     </button>
                   </form>
                 </div>
@@ -841,26 +864,70 @@ export function WarRoomDrawer({
           )}
         </div>
       )}
+      </div>
+
+      {challenge.status !== 'completed_legacy' && (
+        <div class="sheet-footer">
+          {myCards.length > 0 && (
+            <div class="my-commitments">
+              You:{' '}
+              {myCards
+                .map(function (c) {
+                  return c.title;
+                })
+                .join(' · ')}
+            </div>
+          )}
+          <button
+            type="button"
+            class={'btn-tactile full-width' + (isReadyUp ? ' is-ready' : '')}
+            disabled={busy}
+            onClick={function () {
+              if (!isInSquad) {
+                runAction(onJoinSquad, 'You joined the squad!');
+              } else {
+                runAction(
+                  function () {
+                    return onToggleReadyUp(!isReadyUp);
+                  },
+                  !isReadyUp ? "You're ready for the raid!" : 'Ready status paused.'
+                );
+              }
+            }}
+          >
+            {!isInSquad ? 'Join Squad' : isReadyUp ? '✓ Ready for Raid' : 'Ready Up'}
+          </button>
+        </div>
+      )}
 
       {lightboxOpen && challenge.legacy_photo_url && (
         <div
           class="modal-backdrop"
-          onClick={function () { setLightboxOpen(false); }}
+          onClick={function () {
+            setLightboxOpen(false);
+          }}
           role="dialog"
           aria-modal="true"
-          aria-label="Raid Legacy photo full view"
+          aria-label="Raid Legacy photo"
         >
-          <div class="lightbox-card" onClick={function (e) { e.stopPropagation(); }}>
-            <img src={challenge.legacy_photo_url} alt="Raid Legacy full snapshot" class="lightbox-img" />
-            <p class="small" style={{ color: '#ffffff', margin: '8px 0 4px' }}>
+          <div
+            class="lightbox-card"
+            onClick={function (e) {
+              e.stopPropagation();
+            }}
+          >
+            <img src={challenge.legacy_photo_url} alt="Raid Legacy snapshot" class="lightbox-img" />
+            <p class="small" style={{ color: '#FAF7F0', margin: '8px 0 6px' }}>
               {challenge.legacy_summary}
             </p>
             <button
               type="button"
               class="btn-secondary full-width"
-              onClick={function () { setLightboxOpen(false); }}
+              onClick={function () {
+                setLightboxOpen(false);
+              }}
             >
-              Close Photo
+              Close
             </button>
           </div>
         </div>

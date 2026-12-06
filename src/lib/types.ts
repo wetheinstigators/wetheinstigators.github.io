@@ -32,6 +32,11 @@ export type ChallengeStatus = 'open_undated' | 'scheduled' | 'active_raid' | 'co
 export type CardKind = 'role' | 'gear' | 'prep';
 export type KanbanLane = 'needed' | 'claimed' | 'ready';
 
+export interface CardClaimant {
+  user_id: string;
+  display_name: string;
+}
+
 export interface Challenge {
   id: string;
   creator_id: string | null;
@@ -62,6 +67,8 @@ export interface KanbanCard {
   title: string;
   lane: KanbanLane;
   is_required: boolean;
+  target_count: number;
+  claimants: CardClaimant[];
   claimed_by: string | null;
   claimed_by_name: string | null;
   sort_order: number;

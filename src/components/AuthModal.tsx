@@ -26,7 +26,7 @@ export function AuthModal({ onClose, onSignedIn }: Props) {
     } catch (err) {
       setError(
         (err instanceof Error ? err.message : 'Live sign-in unavailable.') +
-          ' You can still use Offline Sandbox below.'
+          ' You can still play offline below.'
       );
     } finally {
       setBusyAnon(false);
@@ -58,59 +58,62 @@ export function AuthModal({ onClose, onSignedIn }: Props) {
       <div class="modal-card">
         <div class="modal-head">
           <h2>Join a Squad</h2>
-          <button type="button" class="icon-btn" onClick={onClose} aria-label="Close modal">
-            X
+          <button type="button" class="sheet-close static-close" onClick={onClose} aria-label="Close">
+            ×
           </button>
         </div>
 
         <form class="stack-form" onSubmit={handleInstantJoin}>
           <label class="field-label">
-            Instant Live Play (No Email Needed)
+            Your Name
             <input
               type="text"
+              class="paper-input"
               maxLength={32}
-              placeholder="Your first name or nickname"
+              placeholder="First name or nickname"
               value={guestName}
-              onInput={function (e) { setGuestName((e.target as HTMLInputElement).value); }}
+              onInput={function (e) {
+                setGuestName((e.target as HTMLInputElement).value);
+              }}
             />
           </label>
-          <p class="small muted no-margin">
-            Creates an instant anonymous session on Supabase so your Beacons, Kanban cards, Date Votes, and Raid Legacies sync live with neighbours.
-          </p>
-          <button type="submit" class="btn-primary full-width" disabled={busyAnon}>
-            {busyAnon ? 'Joining Live...' : 'Join Live Now (1-Tap)'}
+          <button type="submit" class="btn-tactile full-width" disabled={busyAnon}>
+            {busyAnon ? 'Joining...' : 'Join Live (1-Tap)'}
           </button>
         </form>
 
-        {error && <div class="notice error">{error}</div>}
+        {error && <div class="paper-notice error">{error}</div>}
 
         <hr class="divider" />
 
         {sent ? (
-          <div class="notice">
-            Magic link sent to <strong>{email}</strong>! Tap the link in your inbox to keep your profile across devices.
+          <div class="paper-notice">
+            Check <strong>{email}</strong> for your sign-in link.
           </div>
         ) : (
           <form class="stack-form" onSubmit={handleMagicLink}>
             <label class="field-label">
-              Or Save Profile Across Devices (Email Magic Link)
+              Save Across Devices (optional)
               <input
                 type="email"
+                class="paper-input"
                 placeholder="you@example.com"
                 value={email}
-                onInput={function (e) { setEmail((e.target as HTMLInputElement).value); }}
+                onInput={function (e) {
+                  setEmail((e.target as HTMLInputElement).value);
+                }}
                 required
               />
             </label>
             <button type="submit" class="btn-secondary full-width" disabled={busyEmail}>
-              {busyEmail ? 'Sending Link...' : 'Send 1-Tap Magic Link'}
+              {busyEmail ? 'Sending...' : 'Email Magic Link'}
             </button>
           </form>
         )}
 
         <div class="offline-link-row">
           <button type="button" class="btn-link" onClick={handleOfflineGuest}>
-            Try offline-only sandbox (no server sync)
+            Try offline sandbox
           </button>
         </div>
       </div>

@@ -4,6 +4,7 @@ import {
   clearSession,
   completeRaidLegacyRemote,
   compressAndUploadLegacyPhoto,
+  computeLaneForClaimants,
   createChallengeRemote,
   deleteKanbanCardRemote,
   fetchNearbyChallenges,
@@ -15,22 +16,22 @@ import {
   lockChallengeDateRemote,
   proposeDateRemote,
   saveOfflineFieldPlan,
+  toggleCardClaimRemote,
   toggleDateVoteRemote,
-  updateKanbanCardRemote,
   upsertSquadMemberRemote,
 } from './lib/supabase';
 import {
-  NHS_FIVE_STEPS,
   RADIUS_OPTIONS,
   type AuthUser,
+  type CardClaimant,
   type CardKind,
   type Challenge,
   type DateProposal,
   type KanbanCard,
-  type KanbanLane,
   type NhsStepId,
   type SquadMember,
 } from './lib/types';
+import type { StarterCardSpec } from './lib/templates';
 import { MapView } from './components/MapView';
 import { WarRoomDrawer } from './components/WarRoomDrawer';
 import { DropBeaconModal } from './components/DropBeaconModal';
@@ -56,7 +57,6 @@ export function App() {
     return typeof navigator !== 'undefined' && navigator.onLine === false;
   });
 
-  const [activeStepFilter, setActiveStepFilter] = useState<NhsStepId | null>(null);
   const [showLegacies, setShowLegacies] = useState(true);
   const [showFilters, setShowFilters] = useState(false);
 
@@ -85,9 +85,8 @@ export function App() {
   });
 
   const anchorCenter = playerPos || DEFAULT_CENTER;
-  const hasActiveFilter = activeStepFilter !== null || !showLegacies || radiusMeters < 50000;
+  const hasActiveFilter = !showLegacies || radiusMeters < 50000;
 
-  // Automatically request player location on launch and center/frame 5-10 beacons
   useEffect(function () {
     if (!navigator.geolocation) return;
     navigator.geolocation.getCurrentPosition(
@@ -98,7 +97,7 @@ export function App() {
         });
       },
       function () {
-        // Permission declined or unavailable — stays cleanly centered on nearest beacons
+        // Fallback stays centered on nearest beacons
       },
       { enableHighAccuracy: false, timeout: 6500, maximumAge: 60000 }
     );
@@ -310,56 +309,99 @@ export function App() {
     }
   }
 
-  async function handleAdvanceCard(card: KanbanCard, nextLane: KanbanLane) {
+  async function handleToggleCardClaim(card: KanbanCard) {
     if (!user || !selected) return;
+    const existing = Array.isArray(card.claimants) ? card.claimants : [];
+    const alreadyMine = existing.some(function (cl) {
+      return cl.user_id === user.id;
+    });
+    const nextClaimants: CardClaimant[] = alreadyMine
+      ? existing.filter(function (cl) {
+          return cl.user_id !== user.id;
+        })
+      : existing.concat([{ user_id: user.id, display_name: user.displayName }]);
+
+    const nextLane = computeLaneForClaimants(nextClaimants, card.target_count || 1);
+    const first = nextClaimants[0] || null;
+
     const nextCards = cards.map(function (c) {
       if (c.id !== card.id) return c;
       return {
         ...c,
+        claimants: nextClaimants,
         lane: nextLane,
-        claimed_by: nextLane === 'needed' ? null : user.id,
-        claimed_by_name: nextLane === 'needed' ? null : user.displayName,
+        claimed_by: first ? first.user_id : null,
+        claimed_by_name: first ? first.display_name : null,
       };
     });
     setCards(nextCards);
 
     let nextSquad = squadMembers;
-    if (nextLane !== 'needed') {
+    if (!alreadyMine) {
       nextSquad = ensureSquadMemberLocal(squadMembers, selected.id, user, {});
       setSquadMembers(nextSquad);
     }
     persistCurrentPlan(selected, nextCards, nextSquad, proposals);
 
     if (!user.isLocalGuest) {
-      await updateKanbanCardRemote(user, card.id, selected.id, nextLane);
+      await toggleCardClaimRemote(user, card, selected.id, nextClaimants, nextLane);
     }
   }
 
-  async function handleAddCard(kind: CardKind, title: string, isRequired: boolean) {
+  async function handleAddCard(
+    kind: CardKind,
+    title: string,
+    targetCount: number,
+    assignSelf: boolean
+  ) {
     if (!user || !selected) return;
     const nextOrder = cards.length + 1;
+    const cleanTarget = Math.max(1, Math.min(20, targetCount || 1));
+
     if (user.isLocalGuest) {
+      const claimants: CardClaimant[] = assignSelf
+        ? [{ user_id: user.id, display_name: user.displayName }]
+        : [];
       const localCard: KanbanCard = {
         id: 'lc-' + Date.now(),
         challenge_id: selected.id,
         kind: kind,
         title: title.slice(0, 60),
-        lane: 'needed',
-        is_required: isRequired,
-        claimed_by: null,
-        claimed_by_name: null,
+        lane: computeLaneForClaimants(claimants, cleanTarget),
+        is_required: true,
+        target_count: cleanTarget,
+        claimants: claimants,
+        claimed_by: assignSelf ? user.id : null,
+        claimed_by_name: assignSelf ? user.displayName : null,
         sort_order: nextOrder,
       };
       const nextCards = cards.concat([localCard]);
+      const nextSquad = assignSelf
+        ? ensureSquadMemberLocal(squadMembers, selected.id, user, {})
+        : squadMembers;
       setCards(nextCards);
-      persistCurrentPlan(selected, nextCards, squadMembers, proposals);
+      setSquadMembers(nextSquad);
+      persistCurrentPlan(selected, nextCards, nextSquad, proposals);
       return;
     }
 
-    const created = await addKanbanCardRemote(user, selected.id, kind, title, isRequired, nextOrder);
+    const created = await addKanbanCardRemote(
+      user,
+      selected.id,
+      kind,
+      title,
+      true,
+      cleanTarget,
+      assignSelf,
+      nextOrder
+    );
     const nextCards = cards.concat([created]);
+    const nextSquad = assignSelf
+      ? ensureSquadMemberLocal(squadMembers, selected.id, user, {})
+      : squadMembers;
     setCards(nextCards);
-    persistCurrentPlan(selected, nextCards, squadMembers, proposals);
+    setSquadMembers(nextSquad);
+    persistCurrentPlan(selected, nextCards, nextSquad, proposals);
   }
 
   async function handleDeleteCard(cardId: string) {
@@ -436,7 +478,13 @@ export function App() {
     const nextCards = dateCard
       ? cards.map(function (c) {
           return c.id === dateCard.id
-            ? { ...c, lane: 'ready' as KanbanLane, claimed_by: user.id, claimed_by_name: user.displayName }
+            ? {
+                ...c,
+                lane: 'ready' as const,
+                claimed_by: user.id,
+                claimed_by_name: user.displayName,
+                claimants: [{ user_id: user.id, display_name: user.displayName }],
+              }
             : c;
         })
       : cards;
@@ -537,7 +585,7 @@ export function App() {
     duration_mins: number;
     backup_plan: string;
     accessibility_tags: string[];
-    starterCards: Array<{ kind: string; title: string; is_required: boolean }>;
+    starterCards: StarterCardSpec[];
   }) {
     if (!user) {
       setShowAuthModal(true);
@@ -574,10 +622,12 @@ export function App() {
         return {
           id: 'lc-' + i,
           challenge_id: localCh.id,
-          kind: sc.kind as KanbanCard['kind'],
+          kind: sc.kind,
           title: sc.title,
           lane: 'needed',
           is_required: sc.is_required,
+          target_count: sc.target_count || 1,
+          claimants: [],
           claimed_by: null,
           claimed_by_name: null,
           sort_order: i,
@@ -612,7 +662,6 @@ export function App() {
 
   const visibleChallenges = challenges.filter(function (c) {
     if (!showLegacies && c.status === 'completed_legacy') return false;
-    if (activeStepFilter !== null && c.nhs_steps.indexOf(activeStepFilter) === -1) return false;
     return true;
   });
 
@@ -637,13 +686,13 @@ export function App() {
           }}
         />
 
-        {/* Top-Left: Circular Player Avatar Badge (Option A HUD) */}
+        {/* Top-Left: Circular Player Avatar */}
         {!pickingPin && (
           <div class="hud-top-left">
             <button
               type="button"
               class={'hud-avatar' + (user ? ' signed-in' : '')}
-              aria-label={user ? 'Player profile: ' + user.displayName : 'Sign in to play'}
+              aria-label={user ? 'Player profile: ' + user.displayName : 'Sign in'}
               onClick={function () {
                 setShowFilters(false);
                 if (!user) {
@@ -656,9 +705,9 @@ export function App() {
               {user ? (
                 <span class="avatar-initials">{userInitials(user.displayName)}</span>
               ) : (
-                <svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true">
-                  <circle cx="12" cy="8.5" r="4" fill="#ffffff" />
-                  <path d="M5 20c0-3.8 3.1-6.5 7-6.5s7 2.7 7 6.5" fill="#ffffff" />
+                <svg viewBox="0 0 24 24" width="21" height="21" aria-hidden="true">
+                  <circle cx="12" cy="8.5" r="4" fill="#FAF7F0" />
+                  <path d="M5 20c0-3.8 3.1-6.5 7-6.5s7 2.7 7 6.5" fill="#FAF7F0" />
                 </svg>
               )}
               {user && !user.isLocalGuest && <span class="online-pip" />}
@@ -668,12 +717,12 @@ export function App() {
               <div class="hud-popover hud-popover-left">
                 <div class="popover-title">{user.displayName}</div>
                 <div class="small muted">
-                  {user.isLocalGuest ? 'Offline Sandbox' : user.isAnonymous ? 'Live Instigator' : user.email}
+                  {user.isLocalGuest ? 'Offline Sandbox' : user.isAnonymous ? 'Live Player' : user.email}
                 </div>
                 <button
                   type="button"
                   class="btn-secondary full-width btn-compact"
-                  style={{ marginTop: '8px' }}
+                  style={{ marginTop: '10px' }}
                   onClick={function () {
                     clearSession();
                     setUser(null);
@@ -687,7 +736,7 @@ export function App() {
           </div>
         )}
 
-        {/* Top-Right: Stacked Circular Compass & Filter Icon Buttons (Option A HUD) */}
+        {/* Top-Right: Stacked Compass & Filter Buttons */}
         {!pickingPin && (
           <div class="hud-top-right">
             <button
@@ -697,10 +746,10 @@ export function App() {
               aria-label="Center on my location"
               title="Center on me"
             >
-              <svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true">
-                <polygon points="12,3 15.5,12 12,10.5 8.5,12" fill="#ef4444" />
-                <polygon points="12,21 8.5,12 12,13.5 15.5,12" fill="#64748b" />
-                <circle cx="12" cy="12" r="1.5" fill="#ffffff" />
+              <svg viewBox="0 0 24 24" width="21" height="21" aria-hidden="true">
+                <polygon points="12,3 15.5,12 12,10.5 8.5,12" fill="#22A06B" />
+                <polygon points="12,21 8.5,12 12,13.5 15.5,12" fill="#94A3B8" />
+                <circle cx="12" cy="12" r="1.5" fill="#FAF7F0" />
               </svg>
             </button>
 
@@ -711,30 +760,27 @@ export function App() {
                 setShowProfileMenu(false);
                 setShowFilters(!showFilters);
               }}
-              aria-label="Filter challenges"
-              title="Filters"
+              aria-label="Map options"
+              title="Map options"
             >
-              <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true">
-                <line x1="4" y1="7" x2="20" y2="7" stroke="#0f172a" stroke-width="2" stroke-linecap="round" />
-                <circle cx="9" cy="7" r="2.3" fill="#ffffff" stroke="#0f172a" stroke-width="2" />
-                <line x1="4" y1="12" x2="20" y2="12" stroke="#0f172a" stroke-width="2" stroke-linecap="round" />
-                <circle cx="15" cy="12" r="2.3" fill="#ffffff" stroke="#0f172a" stroke-width="2" />
-                <line x1="4" y1="17" x2="20" y2="17" stroke="#0f172a" stroke-width="2" stroke-linecap="round" />
-                <circle cx="10" cy="17" r="2.3" fill="#ffffff" stroke="#0f172a" stroke-width="2" />
+              <svg viewBox="0 0 24 24" width="19" height="19" aria-hidden="true">
+                <line x1="4" y1="8" x2="20" y2="8" stroke="#1E293B" stroke-width="2" stroke-linecap="round" />
+                <circle cx="9" cy="8" r="2.2" fill="#FAF7F0" stroke="#1E293B" stroke-width="2" />
+                <line x1="4" y1="16" x2="20" y2="16" stroke="#1E293B" stroke-width="2" stroke-linecap="round" />
+                <circle cx="15" cy="16" r="2.2" fill="#FAF7F0" stroke="#1E293B" stroke-width="2" />
               </svg>
               {hasActiveFilter && <span class="filter-pip" />}
             </button>
 
             {showFilters && (
-              <div class="hud-popover hud-popover-right" role="region" aria-label="Challenge filters">
+              <div class="hud-popover hud-popover-right" role="region" aria-label="Map options">
                 <div class="popover-head">
-                  <strong>Filter Map ({visibleChallenges.length})</strong>
+                  <strong>Nearby ({visibleChallenges.length})</strong>
                   {hasActiveFilter && (
                     <button
                       type="button"
                       class="btn-link-sm"
                       onClick={function () {
-                        setActiveStepFilter(null);
                         setShowLegacies(true);
                         setRadiusMeters(50000);
                       }}
@@ -745,7 +791,7 @@ export function App() {
                 </div>
 
                 <label class="popover-section">
-                  <span class="small muted">Search Radius</span>
+                  <span class="small muted">Distance</span>
                   <select
                     class="popover-select"
                     value={radiusMeters}
@@ -763,29 +809,7 @@ export function App() {
                   </select>
                 </label>
 
-                <div class="popover-section">
-                  <span class="small muted">NHS 5 Steps</span>
-                  <div class="popover-chips">
-                    {NHS_FIVE_STEPS.map(function (s) {
-                      const active = activeStepFilter === s.id;
-                      return (
-                        <button
-                          type="button"
-                          key={s.id}
-                          class={'filter-chip' + (active ? ' active' : '')}
-                          style={active ? { backgroundColor: s.color, borderColor: s.color, color: '#fff' } : {}}
-                          onClick={function () {
-                            setActiveStepFilter(active ? null : s.id);
-                          }}
-                        >
-                          {s.shortLabel}
-                        </button>
-                      );
-                    })}
-                  </div>
-                </div>
-
-                <label class="checkbox-inline" style={{ marginTop: '6px' }}>
+                <label class="self-check">
                   <input
                     type="checkbox"
                     checked={showLegacies}
@@ -793,14 +817,13 @@ export function App() {
                       setShowLegacies((e.target as HTMLInputElement).checked);
                     }}
                   />
-                  <span>Show Past Raid Legacies</span>
+                  <span>Show Past Legacies</span>
                 </label>
               </div>
             )}
           </div>
         )}
 
-        {/* Discreet floating offline / loading pill at top-center only when active */}
         {(syncError || isOffline) && !pickingPin && (
           <div class="hud-top-center">
             <button
@@ -808,22 +831,21 @@ export function App() {
               class="offline-pill"
               onClick={savedOfflinePlanAvailable ? handleOpenSavedOfflinePlan : undefined}
             >
-              {syncError || 'Offline'} {savedOfflinePlanAvailable ? '• Open Field Plan' : ''}
+              {syncError || 'Offline'} {savedOfflinePlanAvailable ? '· Open Plan' : ''}
             </button>
           </div>
         )}
 
         {loadingMap && !isOffline && (
           <div class="hud-top-center">
-            <div class="map-toast-pill">Scanning nearby...</div>
+            <div class="map-toast-pill">Finding nearby...</div>
           </div>
         )}
 
-        {/* Bottom-Center: Glossy Emerald '+ Drop Challenge' CTA OR Pin Picker Banner */}
         {pickingPin ? (
           <div class="pin-banner" role="status">
             <div>
-              <strong>Tap the map to place your Challenge pin</strong>
+              <strong>Tap the map to place your pin</strong>
               <div class="small muted">
                 {activePinLat.toFixed(4)}, {activePinLng.toFixed(4)}
               </div>
@@ -831,7 +853,7 @@ export function App() {
             <div class="pin-banner-actions">
               <button
                 type="button"
-                class="btn-primary btn-compact"
+                class="btn-tactile btn-compact"
                 onClick={function () {
                   setPickingPin(false);
                 }}
@@ -891,7 +913,7 @@ export function App() {
           }}
           onJoinSquad={handleJoinSquad}
           onToggleReadyUp={handleToggleReadyUp}
-          onAdvanceCard={handleAdvanceCard}
+          onToggleCardClaim={handleToggleCardClaim}
           onAddCard={handleAddCard}
           onDeleteCard={handleDeleteCard}
           onProposeDate={handleProposeDate}

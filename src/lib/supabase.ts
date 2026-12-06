@@ -1,5 +1,6 @@
 import type {
   AuthUser,
+  CardClaimant,
   CardKind,
   Challenge,
   DateProposal,
@@ -8,6 +9,7 @@ import type {
   OfflineFieldPlan,
   SquadMember,
 } from './types';
+import type { StarterCardSpec } from './templates';
 
 export const SUPABASE_URL =
   import.meta.env.VITE_SUPABASE_URL || 'https://bsccxbqbafguuwkpcjdl.supabase.co';
@@ -35,6 +37,43 @@ function buildHeaders(accessToken?: string | null, extra?: Record<string, string
     }
   }
   return h;
+}
+
+export function normalizeCard(raw: Partial<KanbanCard>): KanbanCard {
+  const target = raw.target_count && raw.target_count > 0 ? raw.target_count : 1;
+  let claimants: CardClaimant[] = [];
+  if (Array.isArray(raw.claimants) && raw.claimants.length > 0) {
+    claimants = raw.claimants.filter(function (cl) {
+      return Boolean(cl && cl.user_id && cl.display_name);
+    });
+  } else if (raw.claimed_by_name) {
+    claimants = [
+      {
+        user_id: raw.claimed_by || 'legacy-' + raw.claimed_by_name.toLowerCase().replace(/[^a-z0-9]/g, ''),
+        display_name: raw.claimed_by_name,
+      },
+    ];
+  }
+
+  return {
+    id: String(raw.id || ''),
+    challenge_id: String(raw.challenge_id || ''),
+    kind: (raw.kind as CardKind) || 'gear',
+    title: String(raw.title || ''),
+    lane: (raw.lane as KanbanLane) || 'needed',
+    is_required: raw.is_required !== false,
+    target_count: target,
+    claimants: claimants,
+    claimed_by: raw.claimed_by || null,
+    claimed_by_name: raw.claimed_by_name || (claimants[0] ? claimants[0].display_name : null),
+    sort_order: typeof raw.sort_order === 'number' ? raw.sort_order : 0,
+  };
+}
+
+export function computeLaneForClaimants(claimants: CardClaimant[], targetCount: number): KanbanLane {
+  if (claimants.length === 0) return 'needed';
+  if (claimants.length >= Math.max(1, targetCount)) return 'ready';
+  return 'claimed';
 }
 
 function parseJwtPayload(token: string): { sub?: string; email?: string; exp?: number; is_anonymous?: boolean } {
@@ -121,10 +160,6 @@ export function clearSession(): void {
   }
 }
 
-/**
- * Frictionless 1-tap Supabase Anonymous Sign-In so players can immediately sync
- * Beacons, Kanban cards, Date Votes, Ready-Up, Check-Ins & Raid Legacies live.
- */
 export async function signInAnonymously(displayName: string): Promise<AuthUser> {
   const cleanName = displayName.trim().slice(0, 32) || 'Neighbour';
   const res = await fetch(SUPABASE_URL + '/auth/v1/signup', {
@@ -167,7 +202,6 @@ export async function signInAnonymously(displayName: string): Promise<AuthUser> 
   };
   persistSession(user);
 
-  // Best-effort profile record
   try {
     await fetch(SUPABASE_URL + '/rest/v1/profiles', {
       method: 'POST',
@@ -240,7 +274,7 @@ export async function sendMagicLink(email: string): Promise<{ ok: boolean; error
   return { ok: true };
 }
 
-/* ---- Offline Cache Helpers (FR-09 / Issue #6) ---- */
+/* ---- Offline Cache Helpers ---- */
 
 export function saveOfflineChallenges(list: Challenge[]): void {
   try {
@@ -281,7 +315,12 @@ export function loadOfflineFieldPlan(challengeId: string): OfflineFieldPlan | nu
     const mapRaw = localStorage.getItem(FIELD_PLANS_CACHE_KEY);
     if (mapRaw) {
       const map = JSON.parse(mapRaw) as Record<string, OfflineFieldPlan>;
-      if (map[challengeId]) return map[challengeId];
+      if (map[challengeId]) {
+        return {
+          ...map[challengeId],
+          cards: (map[challengeId].cards || []).map(normalizeCard),
+        };
+      }
     }
     const last = loadLatestOfflineFieldPlan();
     if (last && last.challenge && last.challenge.id === challengeId) return last;
@@ -299,7 +338,7 @@ export function loadLatestOfflineFieldPlan(): OfflineFieldPlan | null {
     if (!parsed || !parsed.challenge) return null;
     return {
       challenge: parsed.challenge,
-      cards: parsed.cards || [],
+      cards: (parsed.cards || []).map(normalizeCard),
       squadMembers: parsed.squadMembers || [],
       proposals: parsed.proposals || [],
       cachedAt: parsed.cachedAt || new Date().toISOString(),
@@ -351,11 +390,12 @@ export async function fetchWarRoomDetails(challengeId: string): Promise<{
   ]);
 
   if (!cardsRes.ok || !propsRes.ok || !squadRes.ok) {
-    throw new Error('Failed to load War-Room details');
+    throw new Error('Failed to load challenge details');
   }
 
+  const rawCards = (await cardsRes.json()) as Partial<KanbanCard>[];
   return {
-    cards: (await cardsRes.json()) as KanbanCard[],
+    cards: rawCards.map(normalizeCard),
     proposals: (await propsRes.json()) as DateProposal[],
     squadMembers: (await squadRes.json()) as SquadMember[],
   };
@@ -376,7 +416,7 @@ export async function createChallengeRemote(
     backup_plan: string;
     accessibility_tags: string[];
   },
-  starterCards: Array<{ kind: string; title: string; is_required: boolean }>
+  starterCards: StarterCardSpec[]
 ): Promise<Challenge> {
   const activeUser = await refreshSessionIfNeeded(user);
   const body = {
@@ -391,7 +431,7 @@ export async function createChallengeRemote(
     headers: buildHeaders(activeUser.accessToken, { Prefer: 'return=representation' }),
     body: JSON.stringify(body),
   });
-  if (!res.ok) throw new Error('Could not publish beacon. Check your connection or sign in again.');
+  if (!res.ok) throw new Error('Could not publish challenge. Check your connection or sign in again.');
 
   const createdArr = (await res.json()) as Challenge[];
   const created = createdArr[0];
@@ -413,20 +453,11 @@ export async function createChallengeRemote(
       title: c.title.slice(0, 60),
       lane: 'needed',
       is_required: c.is_required,
+      target_count: c.target_count || 1,
+      claimants: [] as CardClaimant[],
       sort_order: idx + 1,
     };
   });
-
-  if (!payload.starts_at) {
-    cardsToInsert.unshift({
-      challenge_id: created.id,
-      kind: 'prep',
-      title: 'Squad Votes & Locks Date/Time',
-      lane: 'needed',
-      is_required: true,
-      sort_order: 0,
-    });
-  }
 
   await fetch(SUPABASE_URL + '/rest/v1/kanban_cards', {
     method: 'POST',
@@ -443,9 +474,17 @@ export async function addKanbanCardRemote(
   kind: CardKind,
   title: string,
   isRequired: boolean,
+  targetCount: number,
+  assignSelf: boolean,
   sortOrder: number
 ): Promise<KanbanCard> {
   const activeUser = await refreshSessionIfNeeded(user);
+  const cleanTarget = Math.max(1, Math.min(20, targetCount || 1));
+  const initialClaimants: CardClaimant[] = assignSelf
+    ? [{ user_id: activeUser.id, display_name: activeUser.displayName }]
+    : [];
+  const lane = computeLaneForClaimants(initialClaimants, cleanTarget);
+
   const res = await fetch(SUPABASE_URL + '/rest/v1/kanban_cards', {
     method: 'POST',
     headers: buildHeaders(activeUser.accessToken, { Prefer: 'return=representation' }),
@@ -453,14 +492,31 @@ export async function addKanbanCardRemote(
       challenge_id: challengeId,
       kind: kind,
       title: title.trim().slice(0, 60),
-      lane: 'needed',
+      lane: lane,
       is_required: isRequired,
+      target_count: cleanTarget,
+      claimants: initialClaimants,
+      claimed_by: assignSelf ? activeUser.id : null,
+      claimed_by_name: assignSelf ? activeUser.displayName : null,
       sort_order: sortOrder,
     }),
   });
-  if (!res.ok) throw new Error('Could not add card to War-Room.');
-  const arr = (await res.json()) as KanbanCard[];
-  return arr[0];
+  if (!res.ok) throw new Error('Could not add item to Loadout.');
+  const arr = (await res.json()) as Partial<KanbanCard>[];
+
+  if (assignSelf) {
+    await fetch(SUPABASE_URL + '/rest/v1/squad_members', {
+      method: 'POST',
+      headers: buildHeaders(activeUser.accessToken, { Prefer: 'resolution=ignore-duplicates' }),
+      body: JSON.stringify({
+        challenge_id: challengeId,
+        user_id: activeUser.id,
+        display_name: activeUser.displayName,
+      }),
+    });
+  }
+
+  return normalizeCard(arr[0]);
 }
 
 export async function deleteKanbanCardRemote(user: AuthUser, cardId: string): Promise<void> {
@@ -472,33 +528,43 @@ export async function deleteKanbanCardRemote(user: AuthUser, cardId: string): Pr
       headers: buildHeaders(activeUser.accessToken),
     }
   );
-  if (!res.ok) throw new Error('Only the Beacon host can remove cards.');
+  if (!res.ok) throw new Error('Only the challenge host can remove items.');
 }
 
-export async function updateKanbanCardRemote(
+export async function toggleCardClaimRemote(
   user: AuthUser,
-  cardId: string,
+  card: KanbanCard,
   challengeId: string,
+  nextClaimants: CardClaimant[],
   nextLane: KanbanLane
 ): Promise<void> {
   const activeUser = await refreshSessionIfNeeded(user);
-  const patch =
-    nextLane === 'needed'
-      ? { lane: 'needed', claimed_by: null, claimed_by_name: null }
-      : { lane: nextLane, claimed_by: activeUser.id, claimed_by_name: activeUser.displayName };
+  const firstClaimant = nextClaimants[0] || null;
+  const isUuid =
+    firstClaimant && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(firstClaimant.user_id);
+
+  const patch = {
+    claimants: nextClaimants,
+    lane: nextLane,
+    claimed_by: isUuid && firstClaimant ? firstClaimant.user_id : null,
+    claimed_by_name: firstClaimant ? firstClaimant.display_name : null,
+  };
 
   const res = await fetch(
-    SUPABASE_URL + '/rest/v1/kanban_cards?id=eq.' + encodeURIComponent(cardId),
+    SUPABASE_URL + '/rest/v1/kanban_cards?id=eq.' + encodeURIComponent(card.id),
     {
       method: 'PATCH',
       headers: buildHeaders(activeUser.accessToken),
       body: JSON.stringify(patch),
     }
   );
-  if (!res.ok) throw new Error('Could not update card.');
+  if (!res.ok) throw new Error('Could not update loadout item.');
 
   // Automatically add claiming player to the Squad Roster
-  if (nextLane !== 'needed') {
+  const userInNext = nextClaimants.some(function (cl) {
+    return cl.user_id === activeUser.id;
+  });
+  if (userInNext) {
     await fetch(SUPABASE_URL + '/rest/v1/squad_members', {
       method: 'POST',
       headers: buildHeaders(activeUser.accessToken, { Prefer: 'resolution=ignore-duplicates' }),
@@ -622,6 +688,7 @@ export async function lockChallengeDateRemote(
           lane: 'ready',
           claimed_by: activeUser.id,
           claimed_by_name: activeUser.displayName,
+          claimants: [{ user_id: activeUser.id, display_name: activeUser.displayName }],
         }),
       }
     );
@@ -658,10 +725,6 @@ export async function completeRaidLegacyRemote(
   if (!res.ok) throw new Error('Could not record Raid Legacy.');
 }
 
-/**
- * Compresses a user-selected image file to <= 95 KB JPEG on HTML5 Canvas 2D
- * before uploading to Supabase Storage (100 KB bucket cap).
- */
 export async function compressAndUploadLegacyPhoto(
   user: AuthUser,
   challengeId: string,

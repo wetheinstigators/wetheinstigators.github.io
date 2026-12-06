@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'preact/hooks';
-import { CHALLENGE_TEMPLATES } from '../lib/templates';
-import { NHS_FIVE_STEPS, type Challenge, type NhsStepId } from '../lib/types';
+import { CHALLENGE_TEMPLATES, type StarterCardSpec } from '../lib/templates';
+import type { Challenge, NhsStepId } from '../lib/types';
 
 interface Props {
   pickedLat: number;
@@ -23,7 +23,7 @@ interface Props {
     duration_mins: number;
     backup_plan: string;
     accessibility_tags: string[];
-    starterCards: Array<{ kind: string; title: string; is_required: boolean }>;
+    starterCards: StarterCardSpec[];
   }) => Promise<void>;
 }
 
@@ -45,40 +45,27 @@ export function DropBeaconModal({
   const [isUndated, setIsUndated] = useState(true);
   const [startsAt, setStartsAt] = useState('');
   const [durationMins, setDurationMins] = useState(cloneFrom?.duration_mins || 90);
-  const [steps, setSteps] = useState<NhsStepId[]>(cloneFrom?.nhs_steps || [1, 2, 4]);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  // Preserve form fields cleanly when returning from map pin pick
-  useEffect(function () {
-    if (cloneFrom && !title) {
-      setTitle(cloneFrom.title + ' (Round 2)');
-    }
-  }, [cloneFrom]);
+  useEffect(
+    function () {
+      if (cloneFrom && !title) {
+        setTitle(cloneFrom.title + ' (Round 2)');
+      }
+    },
+    [cloneFrom]
+  );
 
   const selectedTemplate =
     CHALLENGE_TEMPLATES.find(function (t) {
       return t.key === templateKey;
     }) || CHALLENGE_TEMPLATES[0];
 
-  function toggleStep(id: NhsStepId) {
-    if (steps.indexOf(id) !== -1) {
-      if (steps.length > 1) {
-        setSteps(
-          steps.filter(function (s) {
-            return s !== id;
-          })
-        );
-      }
-    } else {
-      setSteps(steps.concat([id]));
-    }
-  }
-
   async function handleSubmit(e: Event) {
     e.preventDefault();
-    if (title.trim().length < 3 || placeLabel.trim().length < 2 || goal.trim().length < 3) {
-      setError('Please fill in Title, Public Meeting Spot, and Brief Goal.');
+    if (title.trim().length < 3 || placeLabel.trim().length < 2) {
+      setError('Add a title and public meeting spot.');
       return;
     }
     setBusy(true);
@@ -86,21 +73,21 @@ export function DropBeaconModal({
     try {
       await onCreate({
         title: title.trim(),
-        goal: goal.trim(),
+        goal: goal.trim() || title.trim(),
         template_key: selectedTemplate.key,
         place_label: placeLabel.trim(),
         lat: pickedLat,
         lng: pickedLng,
-        nhs_steps: steps,
+        nhs_steps: cloneFrom?.nhs_steps || selectedTemplate.defaultSteps,
         starts_at: isUndated || !startsAt ? null : new Date(startsAt).toISOString(),
         duration_mins: durationMins,
         backup_plan: selectedTemplate.defaultBackup,
-        accessibility_tags: ['Beginner-Friendly'],
+        accessibility_tags: [],
         starterCards: selectedTemplate.starterCards,
       });
       onClose();
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Could not create beacon.');
+      setError(err instanceof Error ? err.message : 'Could not create challenge.');
     } finally {
       setBusy(false);
     }
@@ -112,43 +99,40 @@ export function DropBeaconModal({
       style={hidden ? { display: 'none' } : undefined}
       role="dialog"
       aria-modal="true"
-      aria-label="Drop a new challenge"
+      aria-label="Drop a challenge"
     >
       <div class="modal-card">
         <div class="modal-head">
           <h2>Drop a Challenge</h2>
-          <button type="button" class="icon-btn" onClick={onClose} aria-label="Close modal">
-            X
+          <button type="button" class="sheet-close static-close" onClick={onClose} aria-label="Close">
+            ×
           </button>
         </div>
 
-        <p class="small muted no-margin">
-          Pick a public spot (park, library, café, community hall). Leave the date blank to post an Open Beacon until a squad forms!
-        </p>
-
         <div class="pin-picker-box">
           <div class="pin-coords">
-            <strong>{hasCustomPin ? 'Pin placed on map' : 'Pin at current map centre'}</strong>
+            <strong>{hasCustomPin ? 'Custom spot selected' : 'Pin at map centre'}</strong>
             <span class="small muted">
               {pickedLat.toFixed(4)}, {pickedLng.toFixed(4)}
             </span>
           </div>
           <div class="pin-btn-row">
-            <button type="button" class="btn-sm" onClick={onStartPickOnMap}>
-              Tap Spot on Map
+            <button type="button" class="btn-pill-action" onClick={onStartPickOnMap}>
+              Pick on Map
             </button>
-            <button type="button" class="btn-secondary btn-compact" onClick={onUseGpsPin}>
+            <button type="button" class="btn-pill-subtle" onClick={onUseGpsPin}>
               Use My GPS
             </button>
           </div>
         </div>
 
-        {error && <div class="notice error">{error}</div>}
+        {error && <div class="paper-notice error">{error}</div>}
 
         <form class="stack-form" onSubmit={handleSubmit}>
           <label class="field-label">
-            1-Tap Template
+            Type
             <select
+              class="paper-input"
               value={templateKey}
               onChange={function (e) {
                 const k = (e.target as HTMLSelectElement).value;
@@ -156,10 +140,7 @@ export function DropBeaconModal({
                 const tpl = CHALLENGE_TEMPLATES.find(function (t) {
                   return t.key === k;
                 });
-                if (tpl) {
-                  setSteps(tpl.defaultSteps);
-                  setDurationMins(tpl.defaultDuration);
-                }
+                if (tpl) setDurationMins(tpl.defaultDuration);
               }}
             >
               {CHALLENGE_TEMPLATES.map(function (t) {
@@ -173,83 +154,76 @@ export function DropBeaconModal({
           </label>
 
           <label class="field-label">
-            Challenge Title *
+            Title
             <input
               type="text"
+              class="paper-input"
               maxLength={80}
-              placeholder="e.g. Saturday Canal Litter Sweep"
+              placeholder="e.g. Saturday Canal Sweep"
               value={title}
-              onInput={function (e) { setTitle((e.target as HTMLInputElement).value); }}
+              onInput={function (e) {
+                setTitle((e.target as HTMLInputElement).value);
+              }}
               required
             />
           </label>
 
           <label class="field-label">
-            Public Meeting Pin Label *
+            Public Meeting Spot
             <input
               type="text"
+              class="paper-input"
               maxLength={100}
-              placeholder="e.g. Park Bandstand Entrance"
+              placeholder="e.g. Mile End Lock Footbridge"
               value={placeLabel}
-              onInput={function (e) { setPlaceLabel((e.target as HTMLInputElement).value); }}
+              onInput={function (e) {
+                setPlaceLabel((e.target as HTMLInputElement).value);
+              }}
               required
             />
           </label>
 
           <label class="field-label">
-            Brief Goal *
-            <textarea
-              rows={2}
-              maxLength={280}
-              placeholder="What will the squad do together IRL?"
+            Short Note (optional)
+            <input
+              type="text"
+              class="paper-input"
+              maxLength={160}
+              placeholder="e.g. Clear 800m of towpath & share tea"
               value={goal}
-              onInput={function (e) { setGoal((e.target as HTMLTextAreaElement).value); }}
-              required
+              onInput={function (e) {
+                setGoal((e.target as HTMLInputElement).value);
+              }}
             />
           </label>
 
-          <div class="field-label">
-            NHS 5 Steps to Mental Wellbeing
-            <div class="step-chips">
-              {NHS_FIVE_STEPS.map(function (s) {
-                const active = steps.indexOf(s.id) !== -1;
-                return (
-                  <button
-                    type="button"
-                    key={s.id}
-                    class={'filter-chip' + (active ? ' active' : '')}
-                    style={active ? { backgroundColor: s.color, borderColor: s.color, color: '#fff' } : {}}
-                    onClick={function () { toggleStep(s.id); }}
-                  >
-                    {s.shortLabel}
-                  </button>
-                );
-              })}
-            </div>
-          </div>
-
-          <label class="checkbox-row">
+          <label class="self-check">
             <input
               type="checkbox"
               checked={isUndated}
-              onChange={function (e) { setIsUndated((e.target as HTMLInputElement).checked); }}
+              onChange={function (e) {
+                setIsUndated((e.target as HTMLInputElement).checked);
+              }}
             />
-            <span>Leave undated (Open Beacon — squad picks date)</span>
+            <span>Leave undated (squad picks time)</span>
           </label>
 
           {!isUndated && (
             <label class="field-label">
-              Target Launch Date & Time
+              Date & Time
               <input
                 type="datetime-local"
+                class="paper-input"
                 value={startsAt}
-                onInput={function (e) { setStartsAt((e.target as HTMLInputElement).value); }}
+                onInput={function (e) {
+                  setStartsAt((e.target as HTMLInputElement).value);
+                }}
               />
             </label>
           )}
 
-          <button type="submit" class="btn-primary full-width" disabled={busy}>
-            {busy ? 'Dropping Challenge...' : isUndated ? 'Drop Open Challenge' : 'Launch Scheduled Challenge'}
+          <button type="submit" class="btn-tactile full-width" disabled={busy}>
+            {busy ? 'Dropping...' : 'Drop Challenge'}
           </button>
         </form>
       </div>
