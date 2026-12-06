@@ -350,6 +350,16 @@ export function loadLatestOfflineFieldPlan(): OfflineFieldPlan | null {
 
 /* ---- Hyper-Local PostGIS Query & War-Room APIs ---- */
 
+export async function fetchChallengeById(challengeId: string): Promise<Challenge | null> {
+  const id = encodeURIComponent(challengeId);
+  const url = SUPABASE_URL + '/rest/v1/challenges?id=eq.' + id + '&select=*';
+  const res = await fetch(url, { headers: buildHeaders(null) });
+  if (res.status === 404) return null;
+  if (!res.ok) throw new Error('Could not load challenge (' + res.status + ').');
+  const rows = (await res.json()) as Challenge[];
+  return rows.length > 0 ? rows[0] : null;
+}
+
 export async function fetchNearbyChallenges(
   lat: number,
   lng: number,

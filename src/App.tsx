@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'preact/hooks';
+import { useEffect, useRef, useState } from 'preact/hooks';
 import {
   addKanbanCardRemote,
   clearSession,
@@ -6,6 +6,7 @@ import {
   compressAndUploadLegacyPhoto,
   computeLaneForClaimants,
   createChallengeRemote,
+  fetchChallengeById,
   deleteKanbanCardRemote,
   fetchNearbyChallenges,
   fetchWarRoomDetails,
@@ -51,6 +52,7 @@ export function App() {
     return loadSavedSession();
   });
   const [challenges, setChallenges] = useState<Challenge[]>([]);
+  const challengesRef = useRef<Challenge[]>([]);
   const [loadingMap, setLoadingMap] = useState(true);
   const [syncError, setSyncError] = useState<string | null>(null);
   const [isOffline, setIsOffline] = useState(function () {
@@ -86,6 +88,10 @@ export function App() {
 
   const anchorCenter = playerPos || DEFAULT_CENTER;
   const hasActiveFilter = !showLegacies || radiusMeters < 50000;
+
+  useEffect(function () {
+    challengesRef.current = challenges;
+  }, [challenges]);
 
   useEffect(function () {
     if (!navigator.geolocation) return;
@@ -177,7 +183,12 @@ export function App() {
     setSavedOfflinePlanAvailable(true);
   }
 
-  async function openWarRoom(ch: Challenge) {
+  async function openWarRoom(ch: Challenge, updateUrl: boolean = true) {
+    if (updateUrl) {
+      const path = '/challenge/' + encodeURIComponent(ch.id);
+      if (window.location.pathname !== path) window.history.pushState({ wtiRoute: true }, '', path);
+    }
+    setShowDropModal(false);
     setShowFilters(false);
     setShowProfileMenu(false);
     setSelected(ch);
@@ -652,6 +663,8 @@ export function App() {
       setSquadMembers(localSquad);
       setProposals([]);
       persistCurrentPlan(localCh, localCards, localSquad, []);
+      setShowDropModal(false);
+      window.history.pushState({ wtiRoute: true }, '', '/challenge/' + encodeURIComponent(localCh.id));
       return;
     }
 
@@ -659,6 +672,99 @@ export function App() {
     await loadNearbyChallenges(anchorCenter[0], anchorCenter[1], radiusMeters, false);
     await openWarRoom(created);
   }
+
+  function normalizePath(path: string): string {
+    if (!path || path === '/') return '/';
+    if (path === '/new' || path === '/new/') return '/new/';
+    return path.length > 1 ? path.replace(/\/+$/, '') : path;
+  }
+
+  async function applyRoute(pathname: string) {
+    const path = normalizePath(pathname);
+    setPickingPin(false);
+
+    if (path === '/new/') {
+      setSelected(null);
+      setShowAuthModal(false);
+      setShowDropModal(true);
+      return;
+    }
+
+    const detailMatch = path.match(/^\/challenge\/([^/]+)$/);
+    if (detailMatch) {
+      setShowDropModal(false);
+      setShowAuthModal(false);
+      setCloneSource(null);
+      setPickedCoords(null);
+      try {
+        const id = decodeURIComponent(detailMatch[1]);
+        const cached = challengesRef.current.find(function (ch) {
+          return ch.id === id;
+        });
+        const challenge = cached || (await fetchChallengeById(id));
+        if (!challenge) {
+          setSelected(null);
+          setShowDropModal(false);
+          window.history.replaceState({ wtiRoute: true }, '', '/');
+          return;
+        }
+        setChallenges(function (items) {
+          return items.some(function (item) {
+            return item.id === challenge.id;
+          }) ? items : [challenge].concat(items);
+        });
+        await openWarRoom(challenge, false);
+      } catch (err) {
+        setSelected(null);
+        setSyncError(err instanceof Error ? err.message : 'Could not load challenge.');
+        window.history.replaceState({ wtiRoute: true }, '', '/');
+      }
+      return;
+    }
+
+    setSelected(null);
+    setShowDropModal(false);
+    setCloneSource(null);
+    setPickedCoords(null);
+    setShowAuthModal(false);
+    setShowFilters(false);
+    setShowProfileMenu(false);
+  }
+
+  function navigateTo(path: string) {
+    const normalized = normalizePath(path);
+    if (window.location.pathname !== normalized) {
+      window.history.pushState({ wtiRoute: true }, '', normalized);
+    }
+    void applyRoute(normalized);
+  }
+
+  useEffect(function () {
+    function handlePopState() {
+      void applyRoute(window.location.pathname);
+    }
+    window.addEventListener('popstate', handlePopState);
+    void applyRoute(window.location.pathname);
+    return function () {
+      window.removeEventListener('popstate', handlePopState);
+    };
+  }, []);
+
+  useEffect(
+    function () {
+      function handleEscape(e: KeyboardEvent) {
+        if (e.key === 'Escape' && (selected || showDropModal || pickingPin || showAuthModal)) {
+          e.preventDefault();
+          navigateTo('/');
+        }
+      }
+      window.addEventListener('keydown', handleEscape);
+      return function () {
+        window.removeEventListener('keydown', handleEscape);
+      };
+    },
+    [selected, showDropModal, pickingPin, showAuthModal]
+  );
 
   const visibleChallenges = challenges.filter(function (c) {
     if (!showLegacies && c.status === 'completed_legacy') return false;
@@ -886,7 +992,7 @@ export function App() {
                 setCloneSource(null);
                 setPickedCoords(null);
                 setPickingPin(false);
-                setShowDropModal(true);
+                navigateTo('/new/');
               }}
             >
               + Drop Challenge
@@ -906,7 +1012,7 @@ export function App() {
           isOfflineCached={roomIsOfflineCache}
           cachedAt={roomCachedAt}
           onClose={function () {
-            setSelected(null);
+            navigateTo('/');
           }}
           onRequireAuth={function () {
             setShowAuthModal(true);
@@ -930,7 +1036,7 @@ export function App() {
             setCloneSource(ch);
             setPickedCoords([ch.lat, ch.lng]);
             setPickingPin(false);
-            setShowDropModal(true);
+            navigateTo('/new/');
           }}
         />
       )}
@@ -950,8 +1056,7 @@ export function App() {
             setPickedCoords([lat, lng]);
           }}
           onClose={function () {
-            setShowDropModal(false);
-            setPickingPin(false);
+            navigateTo('/');
           }}
           onCreate={handleCreateBeacon}
         />
