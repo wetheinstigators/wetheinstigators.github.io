@@ -10,7 +10,7 @@
 
 ## 1. Enable Automated SQL Migration Deploys in GitHub Actions
 
-The initial schema (`supabase/migrations/20261206000001_initial_schema.sql`) is already applied to the live database. To enable **zero-touch automatic migration pushes** whenever future SQL files are merged into `main`:
+The initial schema (`supabase/migrations/20261206141445_initial_schema.sql`) is already applied to the live database. To enable **zero-touch automatic migration pushes** whenever future SQL files are merged into `main`:
 
 1. Create a Supabase Personal Access Token at `https://supabase.com/dashboard/account/tokens`.
 2. Open your repository's **Settings -> Secrets and variables -> Actions -> Secrets** and add:
