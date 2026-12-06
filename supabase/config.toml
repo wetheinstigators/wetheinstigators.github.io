@@ -1,0 +1,18 @@
+project_id = "bsccxbqbafguuwkpcjdl"
+
+[api]
+enabled = true
+port = 54321
+schemas = ["public", "graphql_public"]
+extra_search_path = ["public", "extensions"]
+max_rows = 1000
+
+[db]
+port = 54322
+major_version = 17
+
+[auth]
+site_url = "https://wetheinstigators.github.io"
+additional_redirect_urls = ["https://wetheinstigators.github.io/**", "http://localhost:5173/**"]
+enable_signup = true
+enable_anonymous_sign_ins = true

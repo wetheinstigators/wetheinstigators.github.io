@@ -1,0 +1,25 @@
+{
+  "name": "we-the-instigators",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Hyper-local cooperative IRL challenge game built for iPhone 5, GitHub Pages, and Supabase Free.",
+  "scripts": {
+    "dev": "vite",
+    "typecheck": "tsc --noEmit",
+    "build": "tsc --noEmit && vite build",
+    "budget": "node scripts/check-bundle-budget.mjs",
+    "preview": "vite preview"
+  },
+  "dependencies": {
+    "leaflet": "^1.9.4",
+    "preact": "^10.25.4"
+  },
+  "devDependencies": {
+    "@types/leaflet": "^1.9.16",
+    "@vitejs/plugin-legacy": "^6.0.3",
+    "terser": "^5.37.0",
+    "typescript": "^5.7.3",
+    "vite": "^6.1.0"
+  }
+}

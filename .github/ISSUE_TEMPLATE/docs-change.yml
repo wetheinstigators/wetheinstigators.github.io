@@ -1,0 +1,22 @@
+name: Documentation / Design Change
+description: Track updates to the Game Design Document, architecture specs, or setup guides.
+title: "[Docs]: "
+labels: ["docs"]
+body:
+  - type: dropdown
+    id: doc-file
+    attributes:
+      label: Target Document
+      options:
+        - docs/game-design-document.md
+        - docs/architecture.md
+        - docs/supabase-setup.md
+        - README.md
+    validations:
+      required: true
+  - type: textarea
+    id: change
+    attributes:
+      label: Proposed Update & Rationale
+    validations:
+      required: true

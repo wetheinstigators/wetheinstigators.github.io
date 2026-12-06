@@ -1,0 +1,32 @@
+name: CI — Build & iPhone 5 Budget
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: TypeScript typecheck & production build (modern + iOS 10.3 legacy)
+        run: npm run build
+        env:
+          VITE_SUPABASE_URL: ${{ vars.VITE_SUPABASE_URL || 'https://bsccxbqbafguuwkpcjdl.supabase.co' }}
+          VITE_SUPABASE_ANON_KEY: ${{ vars.VITE_SUPABASE_ANON_KEY || 'sb_publishable_3PCBXLjDRUlWkstovgcXRQ_T_e8KMts' }}
+
+      - name: Enforce iPhone 5 bundle size budget (<150 KB gzipped)
+        run: npm run budget

@@ -1,0 +1,21 @@
+name: Supabase Free Keep-Alive
+
+on:
+  schedule:
+    # Runs every 5 days at 09:00 UTC to keep the free-tier project awake during early seeding
+    - cron: '0 9 */5 * *'
+  workflow_dispatch:
+
+jobs:
+  ping:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Ping public Supabase REST endpoint
+        env:
+          SUPABASE_URL: ${{ vars.VITE_SUPABASE_URL || 'https://bsccxbqbafguuwkpcjdl.supabase.co' }}
+          SUPABASE_KEY: ${{ vars.VITE_SUPABASE_ANON_KEY || 'sb_publishable_3PCBXLjDRUlWkstovgcXRQ_T_e8KMts' }}
+        run: |
+          curl -fsS "${SUPABASE_URL}/rest/v1/challenges?select=id&limit=1" \
+            -H "apikey: ${SUPABASE_KEY}" \
+            -H "Authorization: Bearer ${SUPABASE_KEY}" > /dev/null
+          echo "Supabase Free project responded cleanly."

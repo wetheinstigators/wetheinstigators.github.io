@@ -1,0 +1,15 @@
+flowchart TB
+    A("1. SCOUT & DROP BEACON — Hyper-Local Map\nSpot nearby raids, browse past Raid Legacies, or drop a new Beacon (dated or undated) tagged with the NHS 5 Steps")
+    B("2. MUSTER & SPRINT — Kanban War-Room\nSquad rallies & locks in a date if open, claims Roles & Gear cards, fills Readiness Meter, hits 24h Ready-Up")
+    C("3. IRL CO-OP RAID — On-Site Execution\nExchange 4-digit Squad Handshake, stay phone-down & present, clear sprint milestones together")
+    D("4. RAID LEGACY — Map History & Progression\nSwap peer Kudos & badges, plant a permanent Legacy Pin on the map, spark the next local raid")
+
+    A -->|"Squad opens War-Room"| B
+    B -->|"Date locked & Green Light reached"| C
+    C -->|"2+ players verify completion"| D
+    D -.->|"Visible history inspires neighbours"| A
+
+    style A fill:#E6F4EA,stroke:#1E8E3E,stroke-width:2px,color:#133A1C
+    style B fill:#FEF7E0,stroke:#E37400,stroke-width:2px,color:#4A2E00
+    style C fill:#FCE8E6,stroke:#D93025,stroke-width:2px,color:#4A100C
+    style D fill:#E8F0FE,stroke:#1A73E8,stroke-width:2px,color:#102A4C

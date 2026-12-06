@@ -1,0 +1,25 @@
+name: Gameplay / Feature Proposal
+description: Propose a new game mechanic, War-Room improvement, or civic pillar enhancement.
+title: "[Feature]: "
+labels: ["gameplay"]
+body:
+  - type: input
+    id: requirement-ref
+    attributes:
+      label: Related Requirement ID (from GDD)
+      placeholder: e.g. FR-05, FR-12, NFR-02
+  - type: textarea
+    id: summary
+    attributes:
+      label: What should this change achieve for hyper-local players?
+      placeholder: Describe the player experience and how it helps people rally, plan, or connect IRL.
+    validations:
+      required: true
+  - type: checkboxes
+    id: constraints
+    attributes:
+      label: Design Guardrails Check
+      options:
+        - label: Works cleanly at 320px portrait width (iPhone 5 / Safari 10.3)
+        - label: Keeps planning fast and lightweight (no Kanban bloat)
+        - label: Stays within GitHub Pages + Supabase Free tier limits

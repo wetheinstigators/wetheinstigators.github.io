@@ -1,0 +1,24 @@
+name: Bug Report
+description: Report a defect, layout glitch, or iOS Safari compatibility issue.
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: input
+    id: device
+    attributes:
+      label: Device & Browser
+      placeholder: e.g. iPhone 5 (iOS 10.3.4 Safari), Android Chrome, Desktop Firefox
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to Reproduce
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected vs Actual Behaviour
+    validations:
+      required: true
