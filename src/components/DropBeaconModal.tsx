@@ -242,12 +242,13 @@ export function DropBeaconModal({
           </label>
 
           <label class="field-label">
-            Title
+            I want to...
             <input
               type="text"
               class="paper-input"
               maxLength={80}
-              placeholder="e.g. Saturday Canal Sweep"
+              aria-label="Complete the sentence: I want to..."
+              placeholder="e.g. tidy the canal towpath"
               value={title}
               onInput={function (e) {
                 setTitle((e.target as HTMLInputElement).value);
